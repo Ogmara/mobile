@@ -5,6 +5,24 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.60.2] - 2026-12-03
+
+### Security
+
+- **`i18next` 26.0.1 → 26.7.2** (GHSA-6jcc-5g8w-32mx: `deepExtend` recursed
+  into inherited built-ins, DoS). **Runtime**, shipped in the app bundle;
+  within the existing `^26.0.1` range.
+- Build tooling only (Expo CLI / Metro, not in the app):
+  `cross-spawn` 7.0.6 → 7.1.2 (GHSA-ghv9-86vm-4v8m, command injection on
+  Windows), `ws` 7.5.13 / 8.22.2 → 7.5.14 / 8.23.1 (GHSA-37g9-w4hg-h9qr, pong
+  memory exhaustion in the dev server), `terser` → 5.51.4
+  (GHSA-6jpm-p5cq-9q44, sourcemap `sourcesContent` leak), `node-forge` →
+  1.4.4 (GHSA-w73w-hhm4-q25p).
+- All lockfile-only via a non-forced `npm audit fix`; `npm audit`: 0. Verified
+  with `tsc`, all 395 tests and a release APK build.
+- `app.json` `versionCode` was 84 while the Gradle build used 85; both are
+  now 86.
+
 ## [0.60.1] - 2026-11-22
 
 ### Fixed

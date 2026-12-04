@@ -8,7 +8,7 @@
  * Call `patchEd25519()` once at app startup.
  */
 
-import { sha512 } from '@noble/hashes/sha512';
+import { sha512 } from '@noble/hashes/sha2.js';
 import * as ed from '@noble/ed25519';
 
 let patched = false;

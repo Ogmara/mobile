@@ -5,6 +5,33 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.61.0] - 2026-12-03
+
+### Changed
+
+- **`@noble/hashes` 1.8.0 → 2.4.0 and `@noble/ciphers` → 2.4.0**, pinned exactly
+  (runtime crypto dependencies; no advisory — alignment with `@noble/post-quantum`
+  for the planned hybrid key wrapping). Published tarballs verified: SLSA
+  provenance, no install scripts, lockfile integrity matches the registry.
+  Known-answer checks show PBKDF2, HKDF, AES-GCM, SHA-512 and Keccak-256 outputs
+  byte-identical to 1.8.0; 2.x throws on string input instead of hashing it.
+  Imports use the `.js` subpaths; `randomBytes` for the settings-sync nonce now
+  comes from `@noble/ciphers/utils.js` (2.4 no longer exports it from
+  `webcrypto`; it reads the CSPRNG at call time and throws if none exists).
+  Metro still bundles exactly one copy of each `@noble` package. Requires
+  `@ogmara/sdk` 0.73.0.
+
+### Fixed
+
+- **App lock could get stuck.** A failing PIN key derivation (for example a
+  corrupt stored iteration count) left the unlock promise unsettled, and the lock
+  screen had no `finally`, so it stayed in "checking" for good. The derivation now
+  rejects, and the lock screen always releases and shows the generic error
+  without counting a failed attempt.
+- A correct PIN is no longer counted as a failed attempt when the write that
+  resets the failed-attempt counter fails afterwards; only a failed token
+  decryption counts as a wrong PIN.
+
 ## [0.60.2] - 2026-12-03
 
 ### Security

@@ -7,10 +7,10 @@
  * which is not available in React Native Hermes runtime.
  */
 
-import { hkdf } from '@noble/hashes/hkdf';
-import { sha256 } from '@noble/hashes/sha256';
-import { gcm } from '@noble/ciphers/aes';
-import { randomBytes } from '@noble/ciphers/webcrypto';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { gcm } from '@noble/ciphers/aes.js';
+import { randomBytes } from '@noble/ciphers/utils.js';
 import { getSetting, setSetting } from './settings';
 import { getCryptoClient } from './cryptoEnv';
 import { vaultExportKeyFor } from './vault';

@@ -90,28 +90,38 @@ export default function LockScreen({ onUnlock }: Props) {
     setChecking(true);
     setError('');
 
-    // Check if this will be a slow legacy migration
-    const willMigrate = await needsIterationMigration();
-    if (willMigrate) setMigrating(true);
+    // try/finally: any throw (key derivation, SecureStore, vault unlock) must
+    // still release `checking`, or the lock screen can never be used again.
+    try {
+      // Check if this will be a slow legacy migration
+      const willMigrate = await needsIterationMigration();
+      if (willMigrate) setMigrating(true);
 
-    const pinKey = await verifyPin(pin);
-    if (pinKey) {
-      // PIN correct — decrypt vault with the derived key
-      await vaultUnlockWithPin(pinKey);
-      onUnlock();
-    } else {
-      setPin('');
-      const attempts = await getFailedAttempts();
-      const cd = getCooldownSeconds(attempts);
-      if (cd > 0) {
-        setCooldown(cd);
-        setError(t('error_generic'));
+      const pinKey = await verifyPin(pin);
+      if (pinKey) {
+        // PIN correct — decrypt vault with the derived key
+        await vaultUnlockWithPin(pinKey);
+        onUnlock();
       } else {
-        setError(t('error_generic'));
+        setPin('');
+        const attempts = await getFailedAttempts();
+        const cd = getCooldownSeconds(attempts);
+        if (cd > 0) {
+          setCooldown(cd);
+          setError(t('error_generic'));
+        } else {
+          setError(t('error_generic'));
+        }
       }
+    } catch {
+      // Not a wrong PIN (no failed attempt is counted): show the generic
+      // error and let the user try again.
+      setPin('');
+      setError(t('error_generic'));
+    } finally {
+      setChecking(false);
+      setMigrating(false);
     }
-    setChecking(false);
-    setMigrating(false);
   };
 
   const handleDigit = (digit: string) => {

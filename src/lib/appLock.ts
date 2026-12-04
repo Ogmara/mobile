@@ -16,9 +16,9 @@
 
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { pbkdf2 } from '@noble/hashes/pbkdf2';
-import { sha256 } from '@noble/hashes/sha256';
-import { gcm } from '@noble/ciphers/aes';
+import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { gcm } from '@noble/ciphers/aes.js';
 
 const SALT_KEY = 'ogmara.app_lock.salt';
 const PIN_VERIFY_KEY = 'ogmara.app_lock.pin_verify';
@@ -59,15 +59,22 @@ export function deriveKeyFromPin(
   salt: Uint8Array,
   iterations: number = PBKDF2_ITERATIONS,
 ): Promise<Uint8Array> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     // Yield to UI thread before starting heavy computation
     setTimeout(() => {
-      const encoder = new TextEncoder();
-      const key = pbkdf2(sha256, encoder.encode(pin), salt, {
-        c: iterations,
-        dkLen: 32,
-      });
-      resolve(key);
+      // pbkdf2 throws on invalid options (e.g. a corrupt stored iteration
+      // count); without the reject the caller's await never settles and the
+      // lock screen stays stuck in "checking".
+      try {
+        const encoder = new TextEncoder();
+        const key = pbkdf2(sha256, encoder.encode(pin), salt, {
+          c: iterations,
+          dkLen: 32,
+        });
+        resolve(key);
+      } catch (e) {
+        reject(e);
+      }
     }, 50);
   });
 }
@@ -150,7 +157,8 @@ export async function setupPin(pin: string): Promise<Uint8Array> {
 
 /**
  * Verify the entered PIN. Returns the derived key on success,
- * null on failure. The key can be used to decrypt the private key.
+ * null on a wrong PIN; rejects on derivation or secure-storage errors
+ * (those never count as a failed attempt). The key can be used to decrypt the private key.
  *
  * If the PIN was created with legacy iterations (600k), verification
  * will be slow the first time. After success, the PIN is automatically
@@ -165,24 +173,29 @@ export async function verifyPin(pin: string): Promise<Uint8Array | null> {
   const storedIterations = await getStoredIterations();
   const key = await deriveKeyFromPin(pin, salt, storedIterations);
 
+  // Only the token decryption decides "wrong PIN". A failure after a correct
+  // PIN (the counter-reset write) must not be counted as a failed attempt — it
+  // propagates to the caller instead. migrateIterations catches its own errors.
+  let correct = false;
   try {
-    const decrypted = decryptWithKey(key, verifyToken);
-    if (decrypted === 'ogmara-pin-ok') {
-      await SecureStore.setItemAsync(FAILED_ATTEMPTS_KEY, '0');
-
-      // Auto-migrate from legacy iterations to current target
-      if (storedIterations !== PBKDF2_ITERATIONS) {
-        await migrateIterations(pin, salt, key);
-      }
-
-      return key;
-    }
+    correct = decryptWithKey(key, verifyToken) === 'ogmara-pin-ok';
   } catch {
     // Decryption failed = wrong PIN
   }
 
-  await incrementFailedAttempts();
-  return null;
+  if (!correct) {
+    await incrementFailedAttempts();
+    return null;
+  }
+
+  await SecureStore.setItemAsync(FAILED_ATTEMPTS_KEY, '0');
+
+  // Auto-migrate from legacy iterations to current target
+  if (storedIterations !== PBKDF2_ITERATIONS) {
+    await migrateIterations(pin, salt, key);
+  }
+
+  return key;
 }
 
 /**

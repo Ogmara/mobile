@@ -14,7 +14,7 @@
  * background.
  */
 import { File, Directory, Paths } from 'expo-file-system';
-import { sha256 } from '@noble/hashes/sha256';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 

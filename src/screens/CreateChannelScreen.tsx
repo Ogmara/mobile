@@ -35,6 +35,7 @@ import { isSameAccount } from '../lib/accountGuard';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import SegmentedControl from '../components/SegmentedControl';
+import { openAccountSetupOr } from '../lib/firstRun';
 
 export default function CreateChannelScreen() {
   const { t } = useTranslation();
@@ -71,7 +72,9 @@ export default function CreateChannelScreen() {
     // account-switch guard below can never abort AFTER the on-chain step for
     // a reason that was already true before it.
     if (!client || !signer || !address || !walletAddress || !client.address) {
-      showAlert(t('error_generic'), t('wallet_connect'));
+      // No account on the device at all: straight to account creation (0.62.0).
+      if (!signer) void openAccountSetupOr(navigation, () => showAlert(t('error_generic'), t('wallet_connect')));
+      else showAlert(t('error_generic'), t('wallet_connect'));
       return;
     }
 

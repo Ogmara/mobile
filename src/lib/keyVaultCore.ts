@@ -28,15 +28,71 @@
  */
 
 /** A derived backup key and the wallet it was derived FOR. */
-export interface OwnedKey { key: Uint8Array; wallet: string }
+export interface OwnedKey {
+  key: Uint8Array;
+  wallet: string;
+  /** The vault v2 SIG-slot KEK from the SAME signature (mobile 0.62.0, clients §8.5.1). */
+  v2Kek?: Uint8Array;
+}
+
+// --- vault v2 contract (mobile 0.62.0; identical to web 0.88.0 keyVaultCore) ---
+
+/** Who a v2 flow belongs to. */
+export interface AccountStamp {
+  wallet: string;
+  generation: number;
+}
+
+/** The active account, as read now. */
+export interface AccountDeps {
+  currentWallet(): string | null;
+  generation(): number;
+}
+
+/** Capture the active account, or null when signed out. */
+export function stampAccount(deps: AccountDeps): AccountStamp | null {
+  const wallet = deps.currentWallet();
+  return wallet ? { wallet, generation: deps.generation() } : null;
+}
+
+/** Whether `stamp` still describes the active account. */
+export function stampStillCurrent(deps: AccountDeps, stamp: AccountStamp): boolean {
+  return deps.currentWallet() === stamp.wallet && deps.generation() === stamp.generation;
+}
+
+/** The v1 restore result class the vault v2 first-mint rule reads (clients §8.5.1, D34). */
+export type V1RestoreClass = 'empty' | 'readable' | 'other';
+
+/**
+ * Vault v2 hooks. The v2 engine (keyVaultV2Core.ts) keeps its own state; v1
+ * never sets it (and the other way round), except that the v2 MINT decision
+ * waits for this session's v1 restore class.
+ */
+export interface VaultV2Hooks {
+  /** Restore v2 (fetch → open → merge). Called before the v1 fetch; never throws. */
+  restore(): Promise<void>;
+  /** The v1 restore of `stamp`'s account finished as `v1` (not called for a stale run). */
+  afterV1(stamp: AccountStamp, v1: V1RestoreClass): void;
+  /** Re-read, merge, seal, publish and read back v2 — before the v1 seal; `failed` stops v1. */
+  publish(): Promise<'ok' | 'skip' | 'failed' | 'stale'>;
+  /** v2 holds a vault root key for the active account (publishes on its own while v1 is blocked). */
+  ready(): boolean;
+}
 
 /**
  * Per-wallet backup-key cache with per-wallet in-flight de-duplication.
  * Never returns a key (cached or in flight) belonging to another wallet, and
  * `clear()` invalidates any derivation still in flight (it can't cache).
  */
+/**
+ * What one derivation yields: the v1 backup key, or (mobile 0.62.0) the v1 key
+ * plus the v2 SIG-slot KEK from the same signature.
+ */
+export type DerivedKeys = Uint8Array | { key: Uint8Array; v2Kek?: Uint8Array };
+
 export class BackupKeyCache {
   private key: Uint8Array | null = null;
+  private v2Kek: Uint8Array | null = null;
   private keyWallet: string | null = null;
   private inflight: Promise<OwnedKey | null> | null = null;
   private inflightWallet: string | null = null;
@@ -47,9 +103,11 @@ export class BackupKeyCache {
    * @param derive MUST start synchronously with the signer of `wallet`
    *               (see {@link makeEnsureBackupKey}).
    */
-  get(wallet: string, derive: () => Promise<Uint8Array>): Promise<OwnedKey | null> {
+  get(wallet: string, derive: () => Promise<DerivedKeys>): Promise<OwnedKey | null> {
     if (!wallet) return Promise.resolve(null);
-    if (this.key && this.keyWallet === wallet) return Promise.resolve({ key: this.key, wallet });
+    if (this.key && this.keyWallet === wallet) {
+      return Promise.resolve(this.v2Kek ? { key: this.key, wallet, v2Kek: this.v2Kek } : { key: this.key, wallet });
+    }
     if (this.inflight && this.inflightWallet === wallet) return this.inflight;
     const epoch = this.epoch;
     // Identity token for THIS derivation, set before it starts (a derive that
@@ -59,14 +117,18 @@ export class BackupKeyCache {
     this.inflightWallet = wallet;
     const p: Promise<OwnedKey | null> = (async () => {
       try {
-        const k = await derive();
+        const d = await derive();
+        const k = d instanceof Uint8Array ? d : d.key;
+        const v2Kek = d instanceof Uint8Array ? undefined : d.v2Kek;
         // Cache only if nothing cleared / superseded this derivation meanwhile.
         if (this.epoch === epoch && this.inflightToken === token) {
           this.key?.fill(0);
+          this.v2Kek?.fill(0);
           this.key = k;
+          this.v2Kek = v2Kek ?? null;
           this.keyWallet = wallet;
         }
-        return { key: k, wallet };
+        return v2Kek ? { key: k, wallet, v2Kek } : { key: k, wallet };
       } catch {
         return null;
       } finally {
@@ -83,6 +145,8 @@ export class BackupKeyCache {
   clear(): void {
     this.key?.fill(0);
     this.key = null;
+    this.v2Kek?.fill(0);
+    this.v2Kek = null;
     this.keyWallet = null;
     this.inflight = null;
     this.inflightWallet = null;
@@ -92,7 +156,7 @@ export class BackupKeyCache {
 }
 
 /** A key that was zeroed by `clear()` while a caller held it is never usable. */
-function usable(owned: OwnedKey | null, wallet: string): owned is OwnedKey {
+export function usable(owned: OwnedKey | null, wallet: string): owned is OwnedKey {
   return !!owned && owned.wallet === wallet && owned.key.length > 0 && owned.key.some((b) => b !== 0);
 }
 
@@ -108,8 +172,8 @@ export interface BackupKeyEnv<S extends ClaimSigner> {
   walletAddress(): string | null;
   /** cryptoEnv.getSigner() now. */
   signer(): S | null;
-  /** Sign the vault claim with EXACTLY this signer and derive the backup key. */
-  derive(signer: S): Promise<Uint8Array>;
+  /** Sign the vault claim with EXACTLY this signer and derive the backup key (and the v2 KEK). */
+  derive(signer: S): Promise<DerivedKeys>;
   log?(step: string, data?: Record<string, unknown>): void;
 }
 
@@ -174,6 +238,9 @@ export interface RestoreDeps<R, K> {
   /** Record that `wallet`'s vault exists (after an open or a publish). */
   markSeen: (wallet: string) => void;
   log?: (step: string, data?: Record<string, unknown>) => void;
+  /** Vault v2 alongside v1 (mobile 0.62.0) and the v2 engine's account stamp now. */
+  v2?: VaultV2Hooks;
+  v2Stamp?: () => AccountStamp | null;
 }
 
 /**
@@ -193,15 +260,26 @@ export type RestoreOutcome = 'done' | 'unreadable' | 'missing' | 'idle' | 'stale
 export async function runKeyVaultRestore<R, K>(ctx: RunContext, deps: RestoreDeps<R, K>): Promise<RestoreOutcome> {
   const wallet = ctx.account;
   if (!wallet || !ctx.stillValid()) return 'idle';
+  const stamp = deps.v2Stamp?.() ?? null;
   const owned = await deps.getKey(wallet);
   if (!ctx.stillValid()) return 'stale';
   if (!usable(owned, wallet)) return 'idle';
+  // Vault v2 first (clients §8.5.1: fetch v2 → open → fetch v1 → merge); its
+  // state is its own and it never throws.
+  if (deps.v2) {
+    await deps.v2.restore();
+    if (!ctx.stillValid()) return 'stale';
+  }
+  const v1Done = (cls: V1RestoreClass) => {
+    if (stamp && stamp.wallet === wallet) deps.v2?.afterV1(stamp, cls);
+  };
   let resp: R | null;
   try {
     resp = await deps.fetch();
   } catch (e) {
     if (!ctx.stillValid()) return 'stale';
     deps.log?.('keyvault: restore fetch failed (will retry)', { err: (e as Error)?.message });
+    v1Done('other');
     return 'idle';
   }
   if (!ctx.stillValid()) return 'stale';
@@ -210,11 +288,16 @@ export async function runKeyVaultRestore<R, K>(ctx: RunContext, deps: RestoreDep
   if (!resp) {
     const seen = await deps.seenMarker(wallet);
     if (!ctx.stillValid()) return 'stale';
-    if (seen === null) return 'idle';
+    if (seen === null) {
+      v1Done('other');
+      return 'idle';
+    }
     if (seen) {
       deps.log?.('keyvault: node has no copy of a vault this device has seen');
+      v1Done('other');
       return 'missing';
     }
+    v1Done('empty');
     return 'done';
   }
   let keyring: K;
@@ -225,12 +308,14 @@ export async function runKeyVaultRestore<R, K>(ctx: RunContext, deps: RestoreDep
     // for the CURRENT account.
     if (!ctx.stillValid()) return 'stale';
     deps.log?.('keyvault: remote vault unreadable under own key', { err: (e as Error)?.message });
+    v1Done('other');
     return 'unreadable';
   }
   // No await between this check and the writes.
   if (!ctx.stillValid()) return 'stale';
   deps.importKeys(keyring);
   deps.markSeen(wallet);
+  v1Done('readable');
   return 'done';
 }
 
@@ -300,6 +385,8 @@ export interface PublishDeps<KR, S> {
   /** Record that the run's wallet has a vault (after a successful publish). */
   markSeen: (wallet: string) => void;
   log?: (step: string, data?: Record<string, unknown>) => void;
+  /** Vault v2 alongside v1 (mobile 0.62.0): published (and read back) before the v1 seal. */
+  v2?: VaultV2Hooks;
 }
 
 /**
@@ -345,6 +432,16 @@ export async function runKeyVaultPublish<KR, S>(ctx: RunContext, deps: PublishDe
   const owned = await deps.getKey(wallet);
   if (!ctx.stillValid()) return 'stale';
   if (!usable(owned, wallet)) return 'unavailable';
+  if (!deps.canPublish()) {
+    // v1 is blocked (or not restored) for this account; v2 has its own state
+    // and publishes alone when it holds a vault root key.
+    if (deps.v2?.ready()) {
+      const r = await deps.v2.publish();
+      if (r === 'stale' || !ctx.stillValid()) return 'stale';
+      if (r === 'failed') return 'failed';
+    }
+    return 'blocked';
+  }
   if (deps.precheckExport) {
     const pre = read();
     if (typeof pre === 'string') return pre;
@@ -362,6 +459,15 @@ export async function runKeyVaultPublish<KR, S>(ctx: RunContext, deps: PublishDe
       deps.onRemoteBlocked?.(r);
       return 'blocked';
     }
+  }
+  // Vault v2 (clients §8.5.1 "Publish"): sealed, published, read back and
+  // opened BEFORE v1 is sealed; a failed v2 publish or read-back leaves v1
+  // untouched and counts as a failed publish (retry + backoff apply).
+  if (deps.v2) {
+    const r = await deps.v2.publish();
+    if (r === 'stale' || !ctx.stillValid()) return 'stale';
+    if (r === 'failed') return 'failed';
+    if (!usable(owned, wallet)) return 'unavailable';
   }
   // Read the keyring AFTER the await(s) + re-check: it must be this account's
   // (and, with refreshRemote, include what the remote vault holds now).
@@ -459,6 +565,9 @@ export interface VaultControllerDeps<C, R, S, K> {
    * "Replace backup" (the remote is unreadable / gone by definition there).
    */
   refreshBeforeSeal?: boolean;
+  /** Vault v2 alongside v1 (mobile 0.62.0) and the v2 engine's account stamp now. */
+  v2?: VaultV2Hooks;
+  v2Stamp?(): AccountStamp | null;
 }
 
 export interface VaultStatus {
@@ -614,6 +723,8 @@ export function createVaultController<C, R, S, K>(
             seenMarker: deps.seenMarker,
             markSeen: deps.markSeen,
             log: deps.log,
+            v2: deps.v2,
+            v2Stamp: deps.v2Stamp,
           });
         } catch (e) {
           deps.log?.('keyvault: restore failed', { err: (e as Error)?.message });
@@ -679,7 +790,11 @@ export function createVaultController<C, R, S, K>(
       return;
     }
     const s = effectiveState();
-    if (s !== 'done') {
+    // v1 blocked but v2 can publish on its own: keep the v1 intent and still
+    // arm the timer (runKeyVaultPublish publishes v2 only, then reports blocked).
+    const v2Only = s === 'blocked' && !!deps.v2?.ready();
+    if (v2Only) pendingBackup = true;
+    if (s !== 'done' && !v2Only) {
       // Never publish before the remote was pulled + merged (or confirmed
       // empty) this session. Keep the intent; restore completion re-arms it.
       pendingBackup = true;
@@ -754,6 +869,7 @@ export function createVaultController<C, R, S, K>(
           canPublish,
           markSeen: deps.markSeen,
           log: deps.log,
+          v2: deps.v2,
         });
       } catch (e) {
         deps.log?.('keyvault: backup failed', { err: (e as Error)?.message });
@@ -803,7 +919,7 @@ export function createVaultController<C, R, S, K>(
       publishAgain = deps.capture();
       return;
     }
-    if (!canPublish()) {
+    if (!canPublish() && !(effectiveState() === 'blocked' && deps.v2?.ready())) {
       pendingBackup = true;
       return;
     }

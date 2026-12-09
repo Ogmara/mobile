@@ -25,6 +25,7 @@ import { debugLog } from '../lib/debug';
 import type { Envelope } from '@ogmara/sdk';
 import { MSG_TYPE_NAME } from '@ogmara/sdk';
 import { formatDateTime } from '../lib/datetime';
+import NoAccountNotice from '../components/NoAccountNotice';
 
 export default function BookmarksScreen() {
   const { t } = useTranslation();
@@ -154,9 +155,11 @@ export default function BookmarksScreen() {
         contentContainerStyle={bookmarks.length === 0 ? styles.emptyContainer : styles.list}
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={{ color: colors.textSecondary }}>
-              {!signer ? t('wallet_connect') : error ? `Error: ${error}` : t('bookmarks_empty')}
-            </Text>
+            {!signer ? <NoAccountNotice /> : (
+              <Text style={{ color: colors.textSecondary }}>
+                {error ? `Error: ${error}` : t('bookmarks_empty')}
+              </Text>
+            )}
           </View>
         }
       />

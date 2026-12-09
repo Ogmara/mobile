@@ -37,6 +37,8 @@ import { showAlert } from '../components/AlertHost';
 import { debugLog } from '../lib/debug';
 import Button from '../components/Button';
 import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
+import NoAccountNotice from '../components/NoAccountNotice';
+import { openAccountSetupOr } from '../lib/firstRun';
 
 /** Avatars are small by nature; anything larger is a mistake, not a portrait. */
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -140,7 +142,9 @@ export default function EditProfileScreen() {
 
   const handleSave = async () => {
     if (!client || !signer) {
-      showAlert(t('error_generic'), t('wallet_connect'));
+      // No account on the device at all: straight to account creation (0.62.0).
+      if (!signer) void openAccountSetupOr(navigation, () => showAlert(t('error_generic'), t('wallet_connect')));
+      else showAlert(t('error_generic'), t('wallet_connect'));
       return;
     }
     setSaving(true);
@@ -186,7 +190,7 @@ export default function EditProfileScreen() {
   if (!address) {
     return (
       <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}>
-        <Text style={{ color: colors.textSecondary }}>{t('wallet_connect')}</Text>
+        <NoAccountNotice />
       </View>
     );
   }

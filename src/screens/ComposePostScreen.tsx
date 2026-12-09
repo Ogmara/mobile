@@ -28,6 +28,7 @@ import type { NewsStackParamList } from '../navigation/types';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
+import { openAccountSetupOr } from '../lib/firstRun';
 
 type Props = NativeStackScreenProps<NewsStackParamList, 'ComposePost'>;
 
@@ -140,7 +141,9 @@ export default function ComposePostScreen({ route, navigation }: Props) {
       return;
     }
     if (!client || !signer) {
-      showAlert(t('error_generic'), t('wallet_connect'));
+      // No account on the device at all: straight to account creation (0.62.0).
+      if (!signer) void openAccountSetupOr(navigation, () => showAlert(t('error_generic'), t('wallet_connect')));
+      else showAlert(t('error_generic'), t('wallet_connect'));
       return;
     }
 

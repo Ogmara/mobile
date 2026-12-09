@@ -19,9 +19,18 @@
  *  - **Blocked:** a vault our own key can't open, or a 404 for a vault this device has
  *    seen before, pauses backups until the user presses Retry or confirms "Replace
  *    backup" (Settings → Encryption & Key Backup).
+ *
+ * Vault v2 (mobile 0.62.0, clients §8.5.1; engine in keyVaultV2Core.ts, the
+ * same as web 0.88.0): a random vault root key opened by slots — the wallet's
+ * signature (the SAME signature as v1, so no extra prompt) and an optional
+ * recovery code. v2 is restored before v1 and published (and read back)
+ * before v1; it publishes on its own while v1 is blocked. Its per-wallet
+ * markers live in AsyncStorage and are loaded into memory before every v2
+ * entry point (the engine reads them synchronously).
  */
 import {
-  deriveVaultBackupKey,
+  deriveVaultKeksFromSig,
+  addressToPubkey,
   sealKeyVault,
   openKeyVault,
   VAULT_SIGN_CLAIM,
@@ -31,14 +40,17 @@ import {
   type KeyVaultResponse,
   type KeyVaultSyncData,
 } from '@ogmara/sdk';
-import { walletAddress, getSigner, e2eAvailable } from './cryptoEnv';
+import { walletAddress, getSigner, e2eAvailable, getCryptoClient } from './cryptoEnv';
 import { captureAccountContext } from './accountContext';
-import { scopedGetForStrict, scopedSetFor } from './walletScope';
+import { scopedGetForStrict, scopedSetFor, getScopeGeneration } from './walletScope';
 import {
   BackupKeyCache,
   createVaultController,
   makeEnsureBackupKey,
+  stampAccount,
+  usable,
   KeyringReadError,
+  type AccountStamp,
   type BackupNowResult,
   type BackupPauseReason,
   type PublishOutcome,
@@ -60,8 +72,14 @@ import {
 } from './channelCrypto';
 import type { PruneLevel, PrunePlan } from './channelKeyCore';
 import { e2elog } from './e2eDebug';
+import { createV2Engine, type V2ActionResult, type V2Status } from './keyVaultV2Core';
+import { confirmV2AbsentOnPeers } from './keyVaultV2Peers';
+import { nodePqState } from './pqNode';
+import { showAlert } from '../components/AlertHost';
+import i18n from '../i18n/init';
 
 export type { BackupNowResult, RestoreNowResult, VaultStatus, PublishOutcome, BackupPauseReason, PruneLevel, PrunePlan };
+export type { V2ActionResult, V2Status, AccountStamp };
 
 /** Per-wallet "this device has opened or published this wallet's vault" marker.
  *  Lives under `<base>::<wallet>`, so `wipeWalletScope` (sign-out) removes it. */
@@ -81,8 +99,12 @@ const ensureBackupKey = makeEnsureBackupKey(backupKeys, {
   e2eAvailable,
   walletAddress,
   signer: getSigner,
-  derive: async (signer) =>
-    deriveVaultBackupKey(await signer.signKleverMessage(new TextEncoder().encode(VAULT_SIGN_CLAIM))),
+  // One signature → the v1 backup key (bit-identical to `deriveVaultBackupKey`)
+  // AND the v2 SIG-slot KEK.
+  derive: async (signer) => {
+    const k = deriveVaultKeksFromSig(await signer.signKleverMessage(new TextEncoder().encode(VAULT_SIGN_CLAIM)));
+    return { key: k.v1Bk, v2Kek: k.v2SigKek };
+  },
   log: e2elog,
 });
 
@@ -140,6 +162,141 @@ function markSeen(wallet: string): void {
 }
 
 const listeners = new Set<() => void>();
+function notify(): void {
+  for (const l of listeners) {
+    try { l(); } catch { /* a bad listener must not break the vault */ }
+  }
+}
+
+// --- vault v2 markers (per wallet, `<base>::<wallet>`: sign-out wipes them) ---
+
+const KV2_SEEN = 'ogmara.keyVaultV2Seen';
+const KV2_RECOVERY_SLOT = 'ogmara.keyVaultV2RecoverySlot';
+/** '' = never migrated, 'pending' = show the recovery-code nudge, 'done' = dismissed. */
+const KV2_NUDGE = 'ogmara.keyVaultV2Nudge';
+/**
+ * '1' = our recovery code's slot vanished from the v2 header and the user has
+ * not dismissed the notice yet. Persisted (spec audit W1): the engine clears
+ * its own marker when it detects this, so a session-only flag was lost on a
+ * restart or switch before the user opened Settings.
+ */
+const KV2_CODE_INVALID = 'ogmara.keyVaultV2CodeInvalid';
+
+interface V2Markers { seen: boolean; recovery: string | null; nudge: string; codeInvalid: boolean }
+/** Loaded per wallet before any v2 entry point; a wallet not loaded reads as "can't tell". */
+const v2Markers = new Map<string, V2Markers>();
+
+/** Load `wallet`'s markers once. A storage error leaves them unloaded (seen = can't tell = set). */
+async function loadV2Markers(wallet: string | null): Promise<void> {
+  if (!wallet || v2Markers.has(wallet)) return;
+  // A load finishing after a switch / sign-out must not refill the cleared
+  // cache with the old account's markers (audit N1).
+  const gen = getScopeGeneration();
+  try {
+    const [seen, recovery, nudge, codeInvalid] = await Promise.all([
+      scopedGetForStrict(wallet, KV2_SEEN),
+      scopedGetForStrict(wallet, KV2_RECOVERY_SLOT),
+      scopedGetForStrict(wallet, KV2_NUDGE),
+      scopedGetForStrict(wallet, KV2_CODE_INVALID),
+    ]);
+    if (gen !== getScopeGeneration()) return;
+    if (!v2Markers.has(wallet)) {
+      v2Markers.set(wallet, { seen: seen === wallet, recovery: recovery || null, nudge: nudge ?? '', codeInvalid: codeInvalid === '1' });
+    }
+  } catch {
+    /* stays unloaded: retried on the next entry point */
+  }
+}
+
+/**
+ * Update the loaded copy and persist under `wallet`'s namespace — only while
+ * `wallet` is the active account: a late write for a signed-out / removed
+ * account would leave `::<addr>` entries behind (spec audit N7).
+ */
+function setV2Marker(wallet: string, field: keyof V2Markers, base: string, value: string): void {
+  if (walletAddress() !== wallet) return;
+  const m = v2Markers.get(wallet);
+  if (m) {
+    if (field === 'seen') m.seen = value === wallet;
+    else if (field === 'recovery') m.recovery = value || null;
+    else if (field === 'codeInvalid') m.codeInvalid = value === '1';
+    else m.nudge = value;
+  }
+  void scopedSetFor(wallet, base, value).catch(() => undefined);
+}
+
+const v2Account = { currentWallet: walletAddress, generation: getScopeGeneration };
+
+const v2 = createV2Engine({
+  ...v2Account,
+  log: e2elog,
+  // An unreachable `/health` is "ask again later", never "unsupported".
+  supported: async () => {
+    const st = await nodePqState();
+    if (!st.reachable) throw new Error('node /health unavailable');
+    return st.vaultV2;
+  },
+  ensureKeys: async () => {
+    const w = walletAddress();
+    if (!w) return null;
+    const owned = await ensureBackupKey(w);
+    if (!usable(owned, w) || !owned.v2Kek || !owned.v2Kek.some((b) => b !== 0) || walletAddress() !== w) return null;
+    return { wallet: w, sigKek: owned.v2Kek, walletPubkey: addressToPubkey(w) };
+  },
+  fetch: async () => {
+    const client = getCryptoClient();
+    if (!client) throw new Error('no client');
+    const r = await client.getKeyVaultV2();
+    return r.status === 'found' ? r : { status: 'not_found' };
+  },
+  publish: async (data) => {
+    const client = getCryptoClient();
+    if (!client) throw new Error('no client');
+    await client.syncKeyVaultV2(data);
+    e2elog('keyvault v2: published', { bytes: data.encrypted_vault.length });
+  },
+  importKeys: (keyring) => ({
+    conv: importConvKeysFromVault(keyring.conv),
+    chan: importChannelKeysFromVault(keyring.chan),
+  }),
+  snapshot: currentKeyring,
+  seenMarker: (wallet) => v2Markers.get(wallet)?.seen ?? null,
+  markSeen: (wallet) => {
+    if (v2Markers.get(wallet)?.seen !== true) setV2Marker(wallet, 'seen', KV2_SEEN, wallet);
+  },
+  recoveryMarker: (wallet) => v2Markers.get(wallet)?.recovery ?? null,
+  setRecoveryMarker: (wallet, idHex) => setV2Marker(wallet, 'recovery', KV2_RECOVERY_SLOT, idHex ?? ''),
+  onRecoveryCodeInvalid: (wallet) => {
+    if (walletAddress() !== wallet) return;
+    const first = v2Markers.get(wallet)?.codeInvalid !== true;
+    setV2Marker(wallet, 'codeInvalid', KV2_CODE_INVALID, '1');
+    notify();
+    // Never silently (clients §8.5.1): tell the user now, wherever they are;
+    // the notice also stays in Settings until dismissed.
+    if (first) showAlert(i18n.t('recovery_title'), i18n.t('keyvault_v2_code_invalid_body'));
+  },
+  confirmAbsent: confirmV2AbsentOnPeers,
+  requestPublish: () => controller.scheduleBackup(),
+  onMigrated: (wallet) => {
+    // Only a wallet whose markers are loaded, so a stored 'done' is never overwritten.
+    if (v2Markers.get(wallet)?.nudge === '') setV2Marker(wallet, 'nudge', KV2_NUDGE, 'pending');
+  },
+  onStateChange: notify,
+  now: Date.now,
+});
+
+/** The engine's hooks, with the markers loaded first (the engine reads them synchronously). */
+const v2Hooks = {
+  ...v2.hooks,
+  restore: async () => {
+    await loadV2Markers(walletAddress());
+    await v2.hooks.restore();
+  },
+  publish: async () => {
+    await loadV2Markers(walletAddress());
+    return v2.hooks.publish();
+  },
+};
 
 const controller = createVaultController<OgmaraClient | null, KeyVaultResponse, KeyVaultSyncData, VaultKeyring>({
   capture: captureAccountContext,
@@ -172,12 +329,10 @@ const controller = createVaultController<OgmaraClient | null, KeyVaultResponse, 
   },
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-  onStateChange: () => {
-    for (const l of listeners) {
-      try { l(); } catch { /* a bad listener must not break the vault */ }
-    }
-  },
+  onStateChange: notify,
   log: e2elog,
+  v2: v2Hooks,
+  v2Stamp: () => stampAccount(v2Account),
 });
 
 /** Forget the cached backup key + session state (on wallet disconnect/switch).
@@ -185,6 +340,9 @@ const controller = createVaultController<OgmaraClient | null, KeyVaultResponse, 
 export function clearKeyVaultSession(): void {
   backupKeys.clear();
   controller.clearSession();
+  v2.clearSession();
+  v2Markers.clear();
+  notify();
 }
 
 /** Pull + decrypt the vault and merge restored keys into the in-memory caches.
@@ -211,6 +369,7 @@ export function restoreKeyVaultNow(): Promise<RestoreNowResult> {
 /** User Retry while blocked: run restore again. */
 export function retryKeyVault(): void {
   controller.retry();
+  if (v2.status().kind === 'blocked') v2.retry();
 }
 
 /** The account a "Replace backup" confirmation is FOR. Capture it BEFORE the
@@ -273,6 +432,98 @@ export function getKeyVaultStatus(): VaultStatus {
 export function subscribeKeyVaultStatus(fn: () => void): () => void {
   listeners.add(fn);
   return () => { listeners.delete(fn); };
+}
+
+// --- Vault v2 (mobile 0.62.0, clients §8.5.1) ---------------------------------------
+
+/** What the v2 vault needs from the user, separate from the v1 status, or null. */
+export type KeyVaultV2Issue = 'v2-unreadable' | 'v2-missing' | 'v2-needs-update' | 'v2-code-invalid';
+
+/** The v2 vault state of the active account (subscribe with {@link subscribeKeyVaultStatus}). */
+export function keyVaultV2Status(): V2Status {
+  return v2.status();
+}
+
+/** The v2 issue to show for the active account, or null. */
+export function keyVaultV2Issue(): KeyVaultV2Issue | null {
+  const s = v2.status();
+  if (s.kind === 'blocked') {
+    return s.reason === 'unreadable' ? 'v2-unreadable' : s.reason === 'missing' ? 'v2-missing' : 'v2-needs-update';
+  }
+  const w = walletAddress();
+  return w && v2Markers.get(w)?.codeInvalid ? 'v2-code-invalid' : null;
+}
+
+/** The account a v2 confirmation is FOR: capture it BEFORE the first confirm opens. */
+export function keyVaultV2Account(): AccountStamp | null {
+  return stampAccount(v2Account);
+}
+
+/**
+ * "Create recovery code": add a RECOVERY_CODE slot for `codeBytes` (20 bytes
+ * from `generateRecoveryCode`, shown once and retyped by the user).
+ * `needs_mint_confirm`: no v2 vault could be confirmed — ask the user to accept
+ * the warning, then call again with `confirmUnverifiedMint`. `done` only after
+ * the node served the vault back with the slot opening.
+ */
+export async function createKeyVaultRecoveryCode(codeBytes: Uint8Array, confirmUnverifiedMint: boolean): Promise<V2ActionResult> {
+  const w = walletAddress(); // the account this call is for (auditor N-1)
+  await loadV2Markers(w);
+  const out = await v2.createRecoveryCode(codeBytes, confirmUnverifiedMint);
+  if (out === 'done' && w) setV2Marker(w, 'codeInvalid', KV2_CODE_INVALID, '');
+  notify();
+  return out;
+}
+
+/** "Restore with recovery code" (on `v2-unreadable`). */
+export async function restoreKeyVaultWithRecoveryCode(codeBytes: Uint8Array): Promise<V2ActionResult> {
+  await loadV2Markers(walletAddress());
+  const out = await v2.restoreWithRecoveryCode(codeBytes);
+  notify();
+  return out;
+}
+
+/**
+ * v2 Replace, after TWO separate confirmations (the UI shows both): mints a
+ * new vault root key; every key only the old v2 backup held and every older
+ * recovery code stop working. Only from `v2-unreadable` / `v2-missing`, and
+ * only for `forAccount`. `adopted`: another node still had the vault.
+ */
+export async function replaceKeyVaultV2(forAccount: AccountStamp | null): Promise<V2ActionResult> {
+  if (!forAccount) return 'stale';
+  await loadV2Markers(forAccount.wallet);
+  const out = await v2.replace(forAccount);
+  notify();
+  return out;
+}
+
+/** Whether to show the one-time recovery-code nudge: pending, a v2 vault is held and no code of ours exists. */
+export function keyVaultRecoveryNudge(): boolean {
+  const w = walletAddress();
+  if (!w || v2Markers.get(w)?.nudge !== 'pending') return false;
+  const s = v2.status();
+  return s.kind === 'held' && !s.hasRecoverySlot;
+}
+
+/** Dismiss the nudge for good (also when the user follows it). */
+export function dismissKeyVaultRecoveryNudge(): void {
+  const w = walletAddress();
+  if (w) setV2Marker(w, 'nudge', KV2_NUDGE, 'done');
+  notify();
+}
+
+/** Dismiss the "recovery code no longer valid" notice. */
+export function dismissKeyVaultCodeNotice(): void {
+  const w = walletAddress();
+  if (w) setV2Marker(w, 'codeInvalid', KV2_CODE_INVALID, '');
+  notify();
+}
+
+/** Run the session restore now (Settings opens it: the v2 state then reflects the node). */
+export function ensureKeyVaultRestored(): void {
+  controller.tryRestore();
+  // v1 may already be `done` while v2 is still idle (its `/health` read failed earlier).
+  if (v2.status().kind === 'idle') void v2Hooks.restore();
 }
 
 // Register into the crypto caches at module load (imported for side effects).

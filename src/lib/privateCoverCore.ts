@@ -38,6 +38,12 @@ export interface CoverTarget {
   deviceId: string;
   encPub: string;
   createdAt: number;
+  /**
+   * The directory row this target came from (0.62.0), carried only so the
+   * caller can verify its X-Wing key (`verifyEncKeyKem`) for the rows that
+   * are actually wrapped to.
+   */
+  row?: unknown;
 }
 
 /** An enc-key directory row as served by `GET /users/{addr}/enc-keys`. */
@@ -881,7 +887,7 @@ export async function resolvePrivateTargets(deps: PrivateTargetDeps): Promise<Pr
       }
       // Order by the wallet-SIGNED binding timestamp, never the node-supplied
       // `created_at`, when two bound rows exist for one device.
-      raw.push({ target: wallet, deviceId: row.device_id, encPub: row.enc_pub, createdAt: isTs(row.ts) ? row.ts : 0 });
+      raw.push({ target: wallet, deviceId: row.device_id, encPub: row.enc_pub, createdAt: isTs(row.ts) ? row.ts : 0, row });
     }
   }
   if (!deps.stillValid()) return null;

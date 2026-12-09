@@ -52,6 +52,8 @@ import {
   type VaultStatus,
 } from '../lib/keyVault';
 import Button from '../components/Button';
+import KeyboardAwareView from '../components/KeyboardAwareView';
+import RecoveryCodeSection from '../components/RecoveryCodeSection';
 import { e2eSelfCheck } from '../lib/dmCrypto';
 import Constants from 'expo-constants';
 import { showAlert } from '../components/AlertHost';
@@ -411,9 +413,13 @@ export default function SettingsScreen() {
   ];
 
   return (
+    // KeyboardAwareView: the recovery-code inputs (0.62.0) are the first text
+    // fields on this screen; with the keyboard closed it adds no padding.
+    <KeyboardAwareView style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
     <ScrollView
-      style={[styles.container, { backgroundColor: colors.bgPrimary }]}
+      style={styles.container}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
     >
       {/* User Profile */}
       {address && (
@@ -800,7 +806,13 @@ export default function SettingsScreen() {
               onPress={async () => {
                 try {
                   const report = await e2eSelfCheck();
-                  showAlert(t('e2e_self_check'), String(report.bindingVerdict ?? report.error ?? ''));
+                  const pq = report.nodePq as { pqKem?: boolean; activationMatches?: boolean; pqRequired?: boolean } | string | undefined;
+                  const pqLine = typeof pq === 'object' && pq
+                    ? `node: pq_kem_v1=${pq.pqKem ? 'yes' : 'no'}, activation ${pq.activationMatches ? 'matches' : 'MISMATCH'}, gate ${pq.pqRequired ? 'on' : 'off'} (${String(report.configuredNetwork ?? '?')})`
+                    : String(pq ?? '');
+                  showAlert(t('e2e_self_check'), report.error
+                    ? String(report.error)
+                    : [report.bindingVerdict, report.kemVerdict, pqLine].filter(Boolean).map(String).join('\n'));
                 } catch (e) {
                   showAlert(t('error_generic'), e instanceof Error ? e.message : '');
                 }
@@ -809,6 +821,8 @@ export default function SettingsScreen() {
               <Text style={[styles.rowText, { color: colors.textPrimary }]}>{t('e2e_self_check')}</Text>
               <Text style={{ color: colors.textSecondary }}>🔒</Text>
             </TouchableOpacity>
+            {/* Vault v2 notices + recovery code (0.62.0) */}
+            <RecoveryCodeSection />
           </View>
         </>
       )}
@@ -938,6 +952,7 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
     </ScrollView>
+    </KeyboardAwareView>
   );
 }
 

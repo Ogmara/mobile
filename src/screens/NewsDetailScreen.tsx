@@ -45,6 +45,7 @@ import type { NewsStackParamList } from '../navigation/types';
 import { MSG_TYPE_NAME, normalizeMsgId, type Envelope } from '@ogmara/sdk';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
+import { openAccountSetupOr } from '../lib/firstRun';
 
 type Props = NativeStackScreenProps<NewsStackParamList, 'NewsDetail'>;
 
@@ -163,7 +164,11 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
 
   const handleReaction = useCallback(
     async (emoji: string) => {
-      if (!client || !signer) return;
+      if (!client || !signer) {
+        // No account on the device at all: straight to account creation (0.62.0).
+        if (!signer) void openAccountSetupOr(navigation, () => {});
+        return;
+      }
       try {
         await client.reactToNews(msgId, emoji);
         setReactionCounts((prev) => ({
@@ -178,7 +183,11 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
   );
 
   const handleBookmark = useCallback(async () => {
-    if (!client || !signer) return;
+    if (!client || !signer) {
+      // No account on the device at all: straight to account creation (0.62.0).
+      if (!signer) void openAccountSetupOr(navigation, () => {});
+      return;
+    }
     try {
       if (bookmarked) {
         await client.removeBookmark(msgId);

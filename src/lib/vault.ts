@@ -14,12 +14,12 @@
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WalletSigner, type NodeBinding } from '@ogmara/sdk';
-import { encryptWithKey, decryptWithKey } from './appLock';
 import { vaultMigrationsReady } from './vaultMigration';
 import {
   SS,
   AS,
   MAX_ACCOUNTS,
+  e2eKeysFor,
   isValidAddress,
   parseIndex,
   parseMirror,
@@ -235,7 +235,9 @@ export async function vaultAddAccount(privateKeyHex: string): Promise<string> {
 export async function vaultRemoveAccount(addr: string): Promise<void> {
   await vaultMigrationsReady();
   if (!isValidAddress(addr)) return;
-  for (const k of [SS.rawFor(addr), SS.encFor(addr), SS.modeFor(addr), SS.encPrivFor(addr)]) {
+  // mobile 0.62.0: the account's whole E2E identity (enc secret, KEM seed,
+  // archived rotated keys) goes with it — never before.
+  for (const k of [SS.rawFor(addr), SS.encFor(addr), SS.modeFor(addr), ...e2eKeysFor(addr)]) {
     await SecureStore.deleteItemAsync(k).catch(() => {});
   }
   // Retire the legacy anchor too if it belonged to this account, otherwise it
@@ -326,6 +328,25 @@ export async function vaultInit(): Promise<string | null> {
 }
 
 /**
+ * Whether this device DEFINITELY holds no account (first-run routing,
+ * lib/firstRun.ts). Strict: every read is without `.catch`, so a locked
+ * keychain or a Keystore fault THROWS instead of reading as "empty" — the
+ * caller then keeps the "has accounts" behaviour (audit W3). Any trace of an
+ * account (legacy anchor, either index, the mirror, the active marker, or a
+ * per-account `::klv1…` key) counts as "has one".
+ */
+export async function vaultDefinitelyEmpty(): Promise<boolean> {
+  await vaultMigrationsReady();
+  if (await SecureStore.getItemAsync(VAULT_RAW_KEY)) return false;
+  if (await SecureStore.getItemAsync(VAULT_ENCRYPTED_KEY)) return false;
+  if (await SecureStore.getItemAsync(SS.active)) return false;
+  if (parseMirror(await SecureStore.getItemAsync(SS.mirror)).length > 0) return false;
+  if (parseIndex(await AsyncStorage.getItem(AS.primaryIndex)).length > 0) return false;
+  if (parseAddressesFromScopedKeys(await AsyncStorage.getAllKeys()).length > 0) return false;
+  return true;
+}
+
+/**
  * Check if the vault has a stored wallet (encrypted or raw).
  */
 export async function vaultHasWallet(): Promise<boolean> {
@@ -337,66 +358,6 @@ export async function vaultHasWallet(): Promise<boolean> {
   // other accounts were still held — and `vaultEncryptWithPin` refuses on
   // that basis, so App Lock could never be enabled again.
   return (await vaultListAccounts().catch(() => [] as AccountEntry[])).length > 0;
-}
-
-/**
- * Unlock the vault with a PIN-derived CryptoKey.
- * Decrypts the stored private key and loads it into memory.
- * Returns the public address on success, null on failure.
- */
-export async function vaultUnlockWithPin(pinKey: Uint8Array): Promise<string | null> {
-  try {
-    const encrypted = await SecureStore.getItemAsync(VAULT_ENCRYPTED_KEY);
-    if (!encrypted) return null;
-
-    const hex = await decryptWithKey(pinKey, encrypted);
-    cachedSigner = await WalletSigner.fromHex(hex);
-    // Set the ACTIVE address. Leaving it null meant `vaultExportKey()`
-    // returned null after a PIN unlock, which breaks settings sync.
-    activeAddress = cachedSigner.address;
-
-    // Complete the deferred v3 migration. `migrateV2toV3` cannot run for an
-    // encrypted-only vault because the address is not derivable without the
-    // PIN — it records `SS.pending` and leaves the tag at 2. Nothing read that
-    // marker, so PIN users would have stayed at v2 forever with an empty
-    // account list. Now we know the address, so finish the job here.
-    await completeDeferredV3(activeAddress, encrypted);
-    return activeAddress;
-  } catch {
-    return null; // wrong PIN or corrupted data
-  }
-}
-
-/**
- * Finish the v3 migration for an encrypted vault, once a successful unlock has
- * revealed the address. Best-effort and idempotent: a failure just leaves the
- * marker in place to retry on the next unlock.
- */
-async function completeDeferredV3(addr: string, encryptedBlob: string): Promise<void> {
-  try {
-    const pending = await SecureStore.getItemAsync(SS.pending).catch(() => null);
-    if (pending !== 'encrypted') return;
-    if (!isValidAddress(addr)) return;
-
-    await SecureStore.setItemAsync(SS.encFor(addr), encryptedBlob, SS_OPTS);
-    await SecureStore.setItemAsync(SS.modeFor(addr), 'encrypted', SS_OPTS);
-    // Verify before indexing — an indexed account with no readable slot would
-    // look present and be unusable.
-    const back = await SecureStore.getItemAsync(SS.encFor(addr)).catch(() => null);
-    if (back !== encryptedBlob) return;
-
-    const existing = parseIndex(await AsyncStorage.getItem(AS.primaryIndex).catch(() => null));
-    if (!existing.some((e) => e.a === addr)) {
-      existing.push({ a: addr, label: null, source: 'builtin', added: Date.now() });
-    }
-    await persistIndex(existing);
-    await SecureStore.setItemAsync(SS.active, addr, SS_OPTS).catch(() => {});
-    await SecureStore.deleteItemAsync(SS.pending).catch(() => {});
-    // Only now is the vault genuinely at v3.
-    await SecureStore.setItemAsync('ogmara.vault.version', '3').catch(() => {});
-  } catch {
-    /* retry on the next unlock */
-  }
 }
 
 /**
@@ -533,7 +494,7 @@ export async function vaultWipe(): Promise<void> {
     // display cap.
     const every = mergeIndexes(primary, mirror, scanned);
     for (const e of every) {
-      for (const k of [SS.rawFor(e.a), SS.encFor(e.a), SS.modeFor(e.a), SS.encPrivFor(e.a)]) {
+      for (const k of [SS.rawFor(e.a), SS.encFor(e.a), SS.modeFor(e.a), ...e2eKeysFor(e.a)]) {
         await SecureStore.deleteItemAsync(k).catch(() => {});
       }
     }
@@ -568,6 +529,12 @@ export async function vaultSignRequest(
 
 /*
  * PIN-at-rest encryption was REMOVED in 0.47.0 rather than carried forward.
+ * In 0.62.0 its unlock side went too (`vaultUnlockWithPin`,
+ * `completeDeferredV3`, and the vault re-encrypt in appLock's
+ * `migrateIterations`): the git history shows the only writer of
+ * `ogmara.vault.mode = 'encrypted'` was `vaultEncryptWithPin`, which never
+ * had a caller in any version, so no device holds that format. The read-only
+ * detection (`vaultInit`, the v2→v3 deferral) stays: it touches no data.
  *
  * `vaultEncryptWithPin` / `vaultDecryptToRaw` had never had a caller since the
  * app shipped — App Lock gates the UI only, and the private key has always sat

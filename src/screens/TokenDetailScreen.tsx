@@ -29,6 +29,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { MoreStackParamList } from '../navigation/types';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
+import NoAccountNotice from '../components/NoAccountNotice';
 
 type Props = NativeStackScreenProps<MoreStackParamList, 'TokenDetail'>;
 
@@ -41,7 +42,8 @@ export default function TokenDetailScreen({ route }: Props) {
   const { address } = useConnection();
   const isKlv = assetId === 'KLV';
 
-  const { data, loading, refreshing, onRefresh } = useApi(
+  // A failed load throws (AccountLoadError): `error` is shown, never zero balances.
+  const { data, loading, error, refetch, refreshing, onRefresh } = useApi(
     async () => {
       if (!address) return null;
       const [acct, rewards] = await Promise.all([
@@ -101,10 +103,18 @@ export default function TokenDetailScreen({ route }: Props) {
   }, [stakeInput, available, precision, assetId, runTx, t]);
 
   if (!address) {
-    return <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}><Text style={{ color: colors.textSecondary }}>{t('wallet_connect')}</Text></View>;
+    return <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}><NoAccountNotice /></View>;
   }
   if (loading && !data) {
     return <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}><ActivityIndicator size="large" color={colors.accentPrimary} /></View>;
+  }
+  if (error && !data) {
+    return (
+      <View style={[styles.center, { backgroundColor: colors.bgPrimary, padding: spacing.lg, gap: spacing.md }]}>
+        <Text style={{ color: colors.error, textAlign: 'center' }}>{t('wallet_balances_failed')}</Text>
+        <Button label={t('retry')} onPress={refetch} />
+      </View>
+    );
   }
 
   const fiat = (atomic: number) => (price ? formatUsd(fiatValue(toWhole(atomic, precision), price.usd)) : '');

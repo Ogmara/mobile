@@ -18,8 +18,20 @@
  *       PBKDF2 iterations: 600,000. IV: 12 bytes. Format: "ivHex:ctHex"
  *   v2 (0.7.5+): same keys, but PBKDF2 iterations reduced to 10,000
  *       for mobile perf (600k took 83s in Hermes pure-JS).
- *       Migration: auto on next successful PIN unlock (re-encrypt with
- *       new key). Stored in 'ogmara.app_lock.kdf_iterations'.
+ *       Migration: auto on next successful PIN unlock (re-encrypt the PIN
+ *       verify token with the new key). Stored in 'ogmara.app_lock.kdf_iterations'.
+ *       The 'encrypted' vault mode was only ever written by
+ *       `vaultEncryptWithPin`, which never had a caller; its unlock side was
+ *       removed in 0.62.0 (see vault.ts). Detection below stays read-only.
+ *   v3: per-account slots (see vaultAccounts.ts).
+ *
+ * Additive keys that need NO version bump (nothing existing is renamed,
+ * re-encrypted or deleted; an older app simply never reads them):
+ *   0.62.0: per account `ogmara.e2e.kem_seed.<addr>` (the device's
+ *       post-quantum KEM seed) and the append-only retired-key archives
+ *       `ogmara.e2e.enc_private_key_retired.<addr>.<n>` /
+ *       `ogmara.e2e.kem_seed_retired.<addr>.<n>` (n < 16) written by a
+ *       device-key rotation. Removed with the account (`e2eKeysFor`).
  */
 
 import * as SecureStore from 'expo-secure-store';

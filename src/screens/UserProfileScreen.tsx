@@ -32,6 +32,7 @@ import type { SharedStackParams } from '../navigation/types';
 import { showAlert } from '../components/AlertHost';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { formatDateTime } from '../lib/datetime';
+import { openAccountSetupOr } from '../lib/firstRun';
 
 type Props = NativeStackScreenProps<SharedStackParams, 'UserProfile'>;
 
@@ -142,7 +143,11 @@ export default function UserProfileScreen({ route, navigation }: Props) {
   };
 
   const handleToggleFollow = async () => {
-    if (!client || !signer) return;
+    if (!client || !signer) {
+      // No account on the device at all: straight to account creation (0.62.0).
+      if (!signer) void openAccountSetupOr(navigation, () => {});
+      return;
+    }
     try {
       if (following) {
         await client.unfollow(profileAddress);

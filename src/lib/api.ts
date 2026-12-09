@@ -17,6 +17,7 @@ import {
   type ScNetwork,
 } from '@ogmara/sdk';
 import { getSetting, setSetting } from './settings';
+import { getKleverNetwork } from './klever';
 
 let client: OgmaraClient | null = null;
 
@@ -24,7 +25,7 @@ let client: OgmaraClient | null = null;
 export async function getClient(): Promise<OgmaraClient> {
   if (client) return client;
   const nodeUrl = (await getSetting('nodeUrl')) || '';
-  client = new OgmaraClient({ nodeUrl, timeout: 15000 });
+  client = await newNodeClient(nodeUrl);
   return client;
 }
 
@@ -38,18 +39,33 @@ export async function getCurrentNodeUrl(): Promise<string> {
   return (await getSetting('nodeUrl')) || '';
 }
 
-/** Network the cold-boot SC node discovery targets. Persisted from the connected
- *  node's /health.network; defaults to testnet during the testnet phase. */
+/**
+ * Network the cold-boot SC node discovery targets: the user's CONFIGURED
+ * network (the explicit setting, 0.62.0). It is never taken from a node any
+ * more — a node could otherwise steer discovery (and the post-quantum gate)
+ * onto another network.
+ */
 async function discoveryNetwork(): Promise<ScNetwork> {
-  return (await getSetting('kleverNetwork')) === 'mainnet' ? 'mainnet' : 'testnet';
+  return getKleverNetwork();
 }
 
-/** Persist the Klever network reported by the connected node so the next cold boot
- *  queries the right on-chain registry. */
-export async function rememberNetwork(network: string | undefined): Promise<void> {
-  if (network === 'mainnet' || network === 'testnet') {
-    await setSetting('kleverNetwork', network);
-  }
+/** The URL each client was created for (for per-node records), by instance. */
+const clientUrls = new WeakMap<OgmaraClient, string>();
+
+/** The node URL `client` was created for by {@link newNodeClient}, or null. */
+export function clientNodeUrl(client: OgmaraClient): string | null {
+  return clientUrls.get(client) ?? null;
+}
+
+/**
+ * A client for `nodeUrl` bound to the CONFIGURED network (`expectedNetwork`,
+ * 0.62.0): a node reporting another network is refused before anything is
+ * signed for it.
+ */
+export async function newNodeClient(nodeUrl: string, timeout = 15000): Promise<OgmaraClient> {
+  const c = new OgmaraClient({ nodeUrl, timeout, expectedNetwork: await getKleverNetwork() });
+  clientUrls.set(c, nodeUrl.replace(/\/+$/, ''));
+  return c;
 }
 
 // ── Known-node memory (picker history) ─────────────────────────────────

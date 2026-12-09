@@ -25,7 +25,6 @@ import {
   authenticateBiometric,
   needsIterationMigration,
 } from '../lib/appLock';
-import { vaultUnlockWithPin } from '../lib/vault';
 
 const MAX_BIOMETRIC_ATTEMPTS = 3;
 
@@ -65,17 +64,23 @@ export default function LockScreen({ onUnlock }: Props) {
 
   const tryBiometric = async () => {
     if (bioAttempts >= MAX_BIOMETRIC_ATTEMPTS) return;
-    const enabled = await isBiometricEnabled();
-    if (!enabled) return;
-    const success = await authenticateBiometric(
-      t('wallet_biometric_prompt'),
-      t('biometric_use_pin'),
-    );
-    if (success) {
-      onUnlock();
-    } else {
-      setBioAttempts((prev) => prev + 1);
+    // A native biometric error (no hardware any more, a lockout, a cancelled
+    // activity) counts as a failed attempt: the PIN pad stays usable (N6).
+    try {
+      const enabled = await isBiometricEnabled();
+      if (!enabled) return;
+      const success = await authenticateBiometric(
+        t('wallet_biometric_prompt'),
+        t('biometric_use_pin'),
+      );
+      if (success) {
+        onUnlock();
+        return;
+      }
+    } catch {
+      /* fall through: counted as a failed attempt */
     }
+    setBioAttempts((prev) => prev + 1);
   };
 
   // Auto-verify when PIN is complete
@@ -99,8 +104,8 @@ export default function LockScreen({ onUnlock }: Props) {
 
       const pinKey = await verifyPin(pin);
       if (pinKey) {
-        // PIN correct — decrypt vault with the derived key
-        await vaultUnlockWithPin(pinKey);
+        // PIN correct. The PIN gates the UI only; the wallet key is loaded by
+        // the vault itself (no PIN-at-rest encryption, see vault.ts).
         onUnlock();
       } else {
         setPin('');
@@ -114,10 +119,13 @@ export default function LockScreen({ onUnlock }: Props) {
         }
       }
     } catch {
-      // Not a wrong PIN (no failed attempt is counted): show the generic
-      // error and let the user try again.
+      // Not a wrong PIN as such: show the generic error and let the user try
+      // again — but re-read the cooldown, since a failure part-way through
+      // recording a failed attempt may already have started one (N3).
       setPin('');
       setError(t('error_generic'));
+      const cd = await getRemainingCooldown().catch(() => 0);
+      if (cd > 0) setCooldown(cd);
     } finally {
       setChecking(false);
       setMigrating(false);

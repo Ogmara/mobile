@@ -41,6 +41,7 @@ import {
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { ChatStackParamList } from '../navigation/types';
 import Button from '../components/Button';
+import { openAccountSetupOr } from '../lib/firstRun';
 
 type Props = NativeStackScreenProps<ChatStackParamList, 'ChannelJoin'>;
 
@@ -400,7 +401,8 @@ export default function ChannelJoinScreen({ route, navigation }: Props) {
           <Text style={hintStyle}>{t('channel_private_invite_link')}</Text>
           <Button
             label={t('wallet_connect')}
-            onPress={() => navigation.navigate('UserProfile', { address: '' })}
+            // No account on the device at all: straight to account creation (0.62.0).
+            onPress={() => { void openAccountSetupOr(navigation, () => navigation.navigate('UserProfile', { address: '' })); }}
             style={styles.btn}
           />
         </>

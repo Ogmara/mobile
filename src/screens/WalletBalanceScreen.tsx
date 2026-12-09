@@ -35,6 +35,7 @@ import type { MoreStackParamList } from '../navigation/types';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import { formatDateTime } from '../lib/datetime';
+import NoAccountNotice from '../components/NoAccountNotice';
 
 interface Asset { assetId: string; name: string; atomic: number; frozen: number; precision: number }
 
@@ -78,7 +79,8 @@ export default function WalletBalanceScreen() {
   const { address, signer, setWallet } = useConnection();
   const navigation = useNavigation<NativeStackNavigationProp<MoreStackParamList>>();
 
-  const { data, loading, refreshing, onRefresh } = useApi(
+  // A failed load throws (AccountLoadError): `error` is shown, never an empty token list.
+  const { data, loading, error, refetch, refreshing, onRefresh } = useApi(
     async () => (address ? fetchAccountData(address) : null),
     [address],
   );
@@ -243,7 +245,7 @@ export default function WalletBalanceScreen() {
   if (!address) {
     return (
       <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}>
-        <Text style={{ color: colors.textSecondary }}>{t('wallet_connect')}</Text>
+        <NoAccountNotice />
       </View>
     );
   }
@@ -251,6 +253,14 @@ export default function WalletBalanceScreen() {
     return (
       <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}>
         <ActivityIndicator color={colors.accentPrimary} size="large" />
+      </View>
+    );
+  }
+  if (error && !data) {
+    return (
+      <View style={[styles.center, { backgroundColor: colors.bgPrimary, padding: spacing.lg, gap: spacing.md }]}>
+        <Text style={{ color: colors.error, textAlign: 'center' }}>{t('wallet_balances_failed')}</Text>
+        <Button label={t('retry')} onPress={refetch} />
       </View>
     );
   }
@@ -310,6 +320,10 @@ export default function WalletBalanceScreen() {
         <Text style={[styles.heroKlv, { color: colors.textSecondary }]}>
           {data ? formatTokenAmount(data.balance, 6) : '0'} KLV
         </Text>
+        {error && (
+          // A refresh failed: the amounts above are from the last good load.
+          <Text style={{ color: colors.error, fontSize: fontSize.xs, marginTop: 2 }}>{t('wallet_balances_failed')}</Text>
+        )}
         {totalStakedUsd > 0 && (
           <Text style={[styles.heroStaked, { color: colors.accentSecondary }]}>
             🔒 {t('wallet_incl_staked', { amount: money(totalStakedUsd) })}

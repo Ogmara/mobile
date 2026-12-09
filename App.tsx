@@ -33,6 +33,7 @@ import { setupNotificationChannel, parseNotificationData } from './src/lib/push'
 import { getLinkingConfig, linkingConfig, noteInboundUrl, stateForInboundUrl, takeRecentInboundUrl } from './src/lib/deepLinks';
 import TabNavigator from './src/navigation/TabNavigator';
 import LockScreen from './src/screens/LockScreen';
+import { takePendingRoute } from './src/lib/pendingRoute';
 
 // Initialize i18n (side-effect import)
 import './src/i18n/init';
@@ -184,6 +185,20 @@ function AppContent() {
     const url = takeRecentInboundUrl(15_000);
     if (!url) return;
     const timer = setTimeout(() => { if (!lockedRef.current) dispatchInboundUrl(url); }, 150);
+    return () => clearTimeout(timer);
+  }, [walletAddress]);
+
+  // A flow that switched accounts on purpose (Add account) asked to land on a
+  // given screen: open it once the remounted tree is up (lib/pendingRoute.ts).
+  useEffect(() => {
+    if (!walletAddress) return;
+    const route = takePendingRoute();
+    if (!route) return;
+    const timer = setTimeout(() => {
+      if (lockedRef.current || !navigationRef.current) return;
+      // @ts-expect-error — dynamic navigation
+      navigationRef.current.navigate(route.screen, route.params);
+    }, 150);
     return () => clearTimeout(timer);
   }, [walletAddress]);
 

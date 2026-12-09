@@ -19,7 +19,7 @@ import { useTheme, spacing, fontSize, radius } from '../theme';
 import { useConnection } from '../context/ConnectionContext';
 import { getDebugLogs, clearDebugLogs, formatLogEntry, isDebugEnabled, setDebugEnabled } from '../lib/debug';
 import { getVaultDiagnostics } from '../lib/vaultMigration';
-import { getKleverNetwork, setKleverNetwork, type KleverNetwork } from '../lib/klever';
+import { getSavedKleverNetwork, setKleverNetwork, type KleverNetwork } from '../lib/klever';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 
@@ -27,13 +27,29 @@ export default function DebugScreen() {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const { status, peers, address } = useConnection();
+  /**
+   * Save the configured network; it takes effect on the next app start
+   * (0.62.0). Rebuilding only the client in place would keep this session's
+   * vault, key caches and bindings, which belong to the old network — the
+   * same rule web and desktop follow (a network is adopted at boot). This
+   * session keeps running on the network it started with (`getKleverNetwork`
+   * is read once per session).
+   */
+  const switchNetwork = async (net: KleverNetwork) => {
+    await setKleverNetwork(net);
+    setKleverNet(net);
+    showAlert(
+      'Restart required',
+      'Close and reopen the app to switch the network. Then pick a node on that network (Settings → Node) if the current one is on the other.',
+    );
+  };
   const [logs, setLogs] = useState(getDebugLogs());
   const [debugOn, setDebugOn] = useState(isDebugEnabled());
   const [kleverNet, setKleverNet] = useState<KleverNetwork>('testnet');
 
   // Load current network on mount
   React.useEffect(() => {
-    getKleverNetwork().then(setKleverNet);
+    getSavedKleverNetwork().then(setKleverNet);
   }, []);
 
   const refresh = useCallback(() => {
@@ -95,10 +111,7 @@ export default function DebugScreen() {
             styles.networkBtn,
             { backgroundColor: kleverNet === 'testnet' ? colors.warning : colors.bgTertiary },
           ]}
-          onPress={async () => {
-            await setKleverNetwork('testnet');
-            setKleverNet('testnet');
-          }}
+          onPress={() => { void switchNetwork('testnet'); }}
         >
           <Text style={{ color: kleverNet === 'testnet' ? colors.textInverse : colors.textSecondary, fontSize: fontSize.sm, fontWeight: '600' }}>
             Testnet
@@ -118,10 +131,7 @@ export default function DebugScreen() {
                 {
                   text: 'Switch to Mainnet',
                   style: 'destructive',
-                  onPress: async () => {
-                    await setKleverNetwork('mainnet');
-                    setKleverNet('mainnet');
-                  },
+                  onPress: () => { void switchNetwork('mainnet'); },
                 },
               ],
             );

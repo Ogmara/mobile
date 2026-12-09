@@ -553,9 +553,15 @@ export function statusAfterFlow(
  * PUBLIC channel whose held epoch the node lacks — no rotation allowed there)
  * maps to "switch to another node"; everything else is retried by the next send.
  */
-export function statusMessageKey(st: ChannelKeyStatus): 'e2e_channel_rekeying' | 'e2e_channel_key_node_behind' | 'e2e_channel_key_failed' | null {
+export function statusMessageKey(st: ChannelKeyStatus):
+  | 'e2e_channel_rekeying' | 'e2e_channel_key_node_behind' | 'e2e_channel_key_failed'
+  | 'pq_node_mismatch' | 'pq_node_needs_update' | 'pq_wrap_refused' | null {
   if (st.state === 'idle') return null;
   if (st.state === 'rekeying') return 'e2e_channel_rekeying';
+  // Post-quantum wrap gate (0.62.0): this node can't / mustn't take our wraps.
+  if (st.detail === 'pq_mismatch') return 'pq_node_mismatch';
+  if (st.detail === 'pq_node_update') return 'pq_node_needs_update';
+  if (st.detail === 'pq_required') return 'pq_wrap_refused';
   if (st.code === 'epoch_too_high' || st.code === 'node_lagging_unrecoverable') return 'e2e_channel_key_node_behind';
   if (st.code === 'no_rotate' && st.detail === 'node_lagging') return 'e2e_channel_key_node_behind';
   return 'e2e_channel_key_failed';

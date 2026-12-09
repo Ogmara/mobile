@@ -57,6 +57,8 @@ import {
   markChannelKeyStale,
   getChannelKeyStatus,
   subscribeChannelKeyStatus,
+  channelDevicesNeedingUpdate,
+  onChannelDevicesNeedingUpdate,
   type DmDisplay,
   type ChannelKeyStatus,
 } from '../lib/channelCrypto';
@@ -81,6 +83,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { ChatStackParamList } from '../navigation/types';
 import type { PayloadButtonRow } from '../lib/payloadDecoder';
 import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
+import NoAccountNotice from '../components/NoAccountNotice';
 
 type Props = NativeStackScreenProps<ChatStackParamList, 'ChannelMessages'>;
 
@@ -833,6 +836,13 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
   useEffect(() => {
     setKeyStatus(getChannelKeyStatus(channelId));
     return subscribeChannelKeyStatus(() => setKeyStatus(getChannelKeyStatus(channelId)));
+  }, [channelId]);
+  // Member devices the last wrap pass skipped: no usable post-quantum key while
+  // the gate is on (0.62.0). They can't read new messages until they update.
+  const [needsUpdate, setNeedsUpdate] = useState(() => channelDevicesNeedingUpdate(channelId));
+  useEffect(() => {
+    setNeedsUpdate(channelDevicesNeedingUpdate(channelId));
+    return onChannelDevicesNeedingUpdate(() => setNeedsUpdate(channelDevicesNeedingUpdate(channelId)));
   }, [channelId]);
   // Read by the interval / WS closures below without re-creating them.
   const coverTypeRef = useRef<boolean | null>(coverType);
@@ -1880,6 +1890,13 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
               {t(statusMessageKey(keyStatus) ?? 'e2e_channel_key_failed')}
             </Text>
           )}
+          {isEncrypted && (needsUpdate.members > 0 || needsUpdate.mine > 0) && (
+            <Text style={{ color: colors.warning, fontSize: fontSize.xs }} numberOfLines={2}>
+              {needsUpdate.mine > 0
+                ? t('channel_own_devices_need_update', { count: needsUpdate.mine })
+                : t('channel_member_devices_need_update', { count: needsUpdate.members })}
+            </Text>
+          )}
         </View>
         {signer && (
           <TouchableOpacity
@@ -2133,9 +2150,7 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
         </View>
       ) : (
         <View style={[styles.inputBar, { backgroundColor: colors.bgSecondary, borderTopWidth: 1, borderTopColor: colors.border }]}>
-          <Text style={{ color: colors.textSecondary, padding: spacing.md }}>
-            {t('wallet_connect')}
-          </Text>
+          <NoAccountNotice compact style={{ padding: spacing.md }} />
         </View>
       )}
       <EmojiPicker

@@ -10,6 +10,7 @@ import { useTheme, spacing, fontSize, radius } from '../theme';
 import { useConnection } from '../context/ConnectionContext';
 import QrCode from '../components/QrCode';
 import Button from '../components/Button';
+import NoAccountNotice from '../components/NoAccountNotice';
 
 export default function ReceiveScreen() {
   const { t } = useTranslation();
@@ -20,7 +21,7 @@ export default function ReceiveScreen() {
   if (!address) {
     return (
       <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}>
-        <Text style={{ color: colors.textSecondary }}>{t('wallet_connect')}</Text>
+        <NoAccountNotice />
       </View>
     );
   }

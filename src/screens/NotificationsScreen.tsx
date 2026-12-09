@@ -22,6 +22,7 @@ import { debugLog } from '../lib/debug';
 import { formatDateTime } from '../lib/datetime';
 import { joinRouteForInviteNotification } from '../lib/privateInvite';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import NoAccountNotice from '../components/NoAccountNotice';
 
 type Props = NativeStackScreenProps<any, 'Notifications'>;
 
@@ -176,7 +177,7 @@ export default function NotificationsScreen({ navigation }: Props) {
   if (!signer) {
     return (
       <View style={[styles.center, { backgroundColor: colors.bgPrimary }]}>
-        <Text style={{ color: colors.textSecondary }}>{t('wallet_connect')}</Text>
+        <NoAccountNotice />
       </View>
     );
   }

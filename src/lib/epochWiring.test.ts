@@ -362,7 +362,10 @@ test('strict policy: every publish is a real 0x61 with key_commitment + key_ts t
     fetchOwnWrap: async (e) => node.ownWrap(signer.address, e),
     // The same shape channelCrypto.ts publishes with (buildChannelEpochKeyEnvelope → bytes).
     publish: async (t, key, keyTs, e) => {
-      const bytes = await buildChannelEpochKeyEnvelope(signer, { channelId: CH, epoch: e, key, keyTs, target: t.target, deviceId: t.deviceId, encPub: t.encPub });
+      // The configured network decides the PQ gate (sdk-js 0.74.0; testnet: off).
+      const bytes = await buildChannelEpochKeyEnvelope(signer, {
+        channelId: CH, epoch: e, key, keyTs, target: t.target, deviceId: t.deviceId, encPub: t.encPub, network: 'testnet',
+      });
       const env = decode(bytes) as { payload: Uint8Array };
       const p = decode(env.payload) as Record<string, unknown>;
       assert.ok(p.key_commitment instanceof Uint8Array, 'commitment present (no 400 key_commitment_required)');

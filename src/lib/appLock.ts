@@ -79,11 +79,32 @@ export function deriveKeyFromPin(
   });
 }
 
-/** Read the stored iteration count (v1 PINs default to 600k). */
-async function getStoredIterations(): Promise<number> {
+/** Bounds a stored iteration count must fall in; anything else is corrupt. */
+const MIN_ITERATIONS = 1_000;
+const MAX_ITERATIONS = 10_000_000;
+
+/**
+ * Read the stored iteration count (v1 PINs default to 600k). `null` = the
+ * stored value is corrupt (not a whole number in bounds): the caller then
+ * tries the known counts instead of failing every unlock (mobile 0.62.0, N4).
+ */
+async function getStoredIterations(): Promise<number | null> {
   const val = await SecureStore.getItemAsync(ITERATIONS_KEY).catch(() => null);
   if (!val) return PBKDF2_ITERATIONS_V1; // legacy PIN
-  return parseInt(val, 10) || PBKDF2_ITERATIONS;
+  const n = Number(val);
+  return Number.isInteger(n) && n >= MIN_ITERATIONS && n <= MAX_ITERATIONS ? n : null;
+}
+
+/**
+ * The iteration counts to try, in order: the stored one, then the current
+ * target — `migrateIterations` writes the new verify token BEFORE the new
+ * count, so a migration cut off between the two writes leaves a token only
+ * the current count opens. A corrupt count tries the current target, then the
+ * legacy one.
+ */
+function iterationCandidates(stored: number | null): number[] {
+  if (stored === null) return [PBKDF2_ITERATIONS, PBKDF2_ITERATIONS_V1];
+  return stored === PBKDF2_ITERATIONS ? [stored] : [stored, PBKDF2_ITERATIONS];
 }
 
 /** Encrypt data with AES-256-GCM. Returns "ivHex:ciphertextHex". */
@@ -171,69 +192,66 @@ export async function verifyPin(pin: string): Promise<Uint8Array | null> {
 
   const salt = hexToBytes(saltHex);
   const storedIterations = await getStoredIterations();
-  const key = await deriveKeyFromPin(pin, salt, storedIterations);
 
-  // Only the token decryption decides "wrong PIN". A failure after a correct
-  // PIN (the counter-reset write) must not be counted as a failed attempt — it
+  // Only the token decryption decides "wrong PIN" (one failed attempt per
+  // call, however many counts were tried). A failure after a correct PIN (the
+  // counter-reset write) must not be counted as a failed attempt — it
   // propagates to the caller instead. migrateIterations catches its own errors.
-  let correct = false;
-  try {
-    correct = decryptWithKey(key, verifyToken) === 'ogmara-pin-ok';
-  } catch {
-    // Decryption failed = wrong PIN
+  let key: Uint8Array | null = null;
+  let opened = 0;
+  for (const c of iterationCandidates(storedIterations)) {
+    const k = await deriveKeyFromPin(pin, salt, c);
+    let correct = false;
+    try {
+      correct = decryptWithKey(k, verifyToken) === 'ogmara-pin-ok';
+    } catch {
+      // Decryption failed = not this count / wrong PIN
+    }
+    if (correct) {
+      key = k;
+      opened = c;
+      break;
+    }
   }
 
-  if (!correct) {
+  if (!key) {
     await incrementFailedAttempts();
     return null;
   }
 
   await SecureStore.setItemAsync(FAILED_ATTEMPTS_KEY, '0');
 
-  // Auto-migrate from legacy iterations to current target
-  if (storedIterations !== PBKDF2_ITERATIONS) {
-    await migrateIterations(pin, salt, key);
+  if (opened === PBKDF2_ITERATIONS) {
+    // Opened with the current count: repair a corrupt or torn stored count.
+    if (storedIterations !== PBKDF2_ITERATIONS) {
+      await SecureStore.setItemAsync(ITERATIONS_KEY, PBKDF2_ITERATIONS.toString()).catch(() => {});
+    }
+  } else {
+    // Auto-migrate from legacy iterations to current target
+    await migrateIterations(pin, salt);
   }
 
   return key;
 }
 
 /**
- * Migrate PIN from old iteration count to current target.
+ * Migrate PIN from old iteration count to current target: re-derive with the
+ * new count and re-encrypt the verify token. The token is written BEFORE the
+ * count, and `verifyPin` also tries the current count, so a migration cut off
+ * between the two writes still unlocks (and repairs the count).
  *
- * After successful verification with old key, re-derives with new
- * iterations and re-encrypts both the verify token and vault key.
- * Uses write-new → verify → delete-old pattern for safety.
+ * The PIN gates the UI only: no wallet key is encrypted under it. (A vault
+ * re-encrypt that used to live here re-encrypted a never-written legacy
+ * PIN-at-rest slot under a key `verifyPin` did not return — removed in
+ * 0.62.0, see vault.ts.)
  */
-async function migrateIterations(
-  pin: string,
-  salt: Uint8Array,
-  oldKey: Uint8Array,
-): Promise<void> {
+async function migrateIterations(pin: string, salt: Uint8Array): Promise<void> {
   try {
     // Derive new key with target iterations
     const newKey = await deriveKeyFromPin(pin, salt, PBKDF2_ITERATIONS);
 
-    // Re-encrypt the verification token
+    // Re-encrypt the verification token, then record the new count.
     const newVerifyToken = encryptWithKey(newKey, 'ogmara-pin-ok');
-
-    // Re-encrypt the vault private key if it exists
-    const encryptedVaultKey = await SecureStore.getItemAsync(
-      'ogmara.vault.encrypted_key',
-    ).catch(() => null);
-
-    if (encryptedVaultKey) {
-      // Decrypt with old key, re-encrypt with new key
-      const rawHex = decryptWithKey(oldKey, encryptedVaultKey);
-      const newEncryptedVaultKey = encryptWithKey(newKey, rawHex);
-
-      // Write new encrypted vault key FIRST (safety: old key still works)
-      await SecureStore.setItemAsync('ogmara.vault.encrypted_key', newEncryptedVaultKey, {
-        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-      });
-    }
-
-    // Update verify token and iteration count
     await SecureStore.setItemAsync(PIN_VERIFY_KEY, newVerifyToken);
     await SecureStore.setItemAsync(ITERATIONS_KEY, PBKDF2_ITERATIONS.toString());
   } catch {

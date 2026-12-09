@@ -19,13 +19,27 @@ const API_URLS: Record<KleverNetwork, string> = {
   mainnet: 'https://api.mainnet.klever.org',
 };
 
-/** Get the currently selected Klever network. */
-export async function getKleverNetwork(): Promise<KleverNetwork> {
+/** The saved Klever network (what the next app start will use). */
+export async function getSavedKleverNetwork(): Promise<KleverNetwork> {
   const saved = await AsyncStorage.getItem(NETWORK_KEY).catch(() => null);
   return saved === 'mainnet' ? 'mainnet' : 'testnet';
 }
 
-/** Set the Klever network (testnet or mainnet). */
+/**
+ * This session's configured network, read once (mobile 0.62.0): a change in
+ * Debug is saved and applies on the next start, so the client, socket, peers,
+ * post-quantum gate and Klever API never mix two networks within one session
+ * (its vault and key state belong to the network it started on).
+ */
+let sessionNetwork: Promise<KleverNetwork> | null = null;
+
+/** Get the Klever network this session runs on. */
+export function getKleverNetwork(): Promise<KleverNetwork> {
+  if (!sessionNetwork) sessionNetwork = getSavedKleverNetwork();
+  return sessionNetwork;
+}
+
+/** Save the Klever network (testnet or mainnet); it applies on the next app start. */
 export async function setKleverNetwork(network: KleverNetwork): Promise<void> {
   await AsyncStorage.setItem(NETWORK_KEY, network);
 }
@@ -99,67 +113,95 @@ export interface KleverAccount {
 }
 
 /**
+ * The account's balances could not be loaded (timeout, HTTP error, a reply
+ * without an account). Never shown as "no tokens" (mobile 0.62.0).
+ */
+export class AccountLoadError extends Error {
+  constructor(reason: string) {
+    super(`couldn't load account: ${reason}`);
+    this.name = 'AccountLoadError';
+  }
+}
+
+/**
  * Fetch account data (balances, nonce) from the Klever API.
  *
  * Endpoint: GET /v1.0/address/{address}
- * Returns null on error (network down, invalid address, etc.)
+ * An address the chain has never seen (404 `not_found`) is a real, empty
+ * account. Any other failure is retried once, then thrown as
+ * {@link AccountLoadError} — a failed load is never an empty wallet.
  */
-export async function fetchAccountData(address: string): Promise<KleverAccount | null> {
+export async function fetchAccountData(address: string): Promise<KleverAccount> {
   try {
-    const apiUrl = await getKleverApiUrl();
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
-    const resp = await fetch(`${apiUrl}/v1.0/address/${address}`, {
+    return await fetchAccountDataOnce(address);
+  } catch {
+    return fetchAccountDataOnce(address);
+  }
+}
+
+async function fetchAccountDataOnce(address: string): Promise<KleverAccount> {
+  const apiUrl = await getKleverApiUrl();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  let resp: Response;
+  let json: any;
+  try {
+    resp = await fetch(`${apiUrl}/v1.0/address/${address}`, {
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
     });
+    json = await resp.json().catch(() => null);
+  } catch (e) {
+    throw new AccountLoadError(e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'network');
+  } finally {
     clearTimeout(timeoutId);
-
-    if (!resp.ok) return null;
-
-    const json = await resp.json();
-    const account = json?.data?.account;
-    if (!account) return null;
-
-    // Parse token balances
-    const assets: Record<string, TokenBalance> = {};
-    if (account.assets) {
-      for (const [assetId, assetData] of Object.entries(account.assets)) {
-        const data = assetData as Record<string, unknown>;
-        const rawBuckets = Array.isArray(data.buckets) ? (data.buckets as Record<string, unknown>[]) : [];
-        const buckets: StakeBucket[] = rawBuckets.map((b) => ({
-          id: (b.id as string) || '',
-          balance: (b.balance as number) || 0,
-          delegation: (b.delegation as string) || '',
-          validatorName: (b.validatorName as string) || undefined,
-          unstakedEpoch: (b.unstakedEpoch as number) ?? STAKE_EPOCH_MAX,
-        })).filter((b) => b.id);
-        assets[assetId] = {
-          assetId,
-          assetName: (data.assetName as string) || assetId,
-          balance: (data.balance as number) || 0,
-          // Use the API's precision verbatim. NEVER default to 6: many KDAs use 0
-          // (e.g. FLIPPY), and `|| 6` would both wrongly default AND turn a real 0
-          // into 6, mis-scaling balances by 10^6. Absent → 0 (per project rule).
-          precision: data.precision == null ? 0 : (Number.isFinite(Number(data.precision)) ? Number(data.precision) : 0),
-          frozenBalance: (data.frozenBalance as number) || 0,
-          unfrozenBalance: (data.unfrozenBalance as number) || 0,
-          buckets,
-          stakingType: (data.stakingType as number) || 0,
-        };
-      }
-    }
-
-    return {
-      address: account.address || address,
-      balance: account.balance || 0,
-      frozenBalance: account.frozenBalance || 0,
-      assets,
-      nonce: account.nonce || 0,
-    };
-  } catch {
-    return null;
   }
+
+  // Never on chain yet: no balances, which is the truth for a new account.
+  if (resp.status === 404 && json?.code === 'not_found') {
+    return { address, balance: 0, frozenBalance: 0, assets: {}, nonce: 0 };
+  }
+  if (!resp.ok) throw new AccountLoadError(`HTTP ${resp.status}`);
+
+  const account = json?.data?.account;
+  if (!account) throw new AccountLoadError('no account in reply');
+
+  // Parse token balances
+  const assets: Record<string, TokenBalance> = {};
+  if (account.assets) {
+    for (const [assetId, assetData] of Object.entries(account.assets)) {
+      const data = assetData as Record<string, unknown>;
+      const rawBuckets = Array.isArray(data.buckets) ? (data.buckets as Record<string, unknown>[]) : [];
+      const buckets: StakeBucket[] = rawBuckets.map((b) => ({
+        id: (b.id as string) || '',
+        balance: (b.balance as number) || 0,
+        delegation: (b.delegation as string) || '',
+        validatorName: (b.validatorName as string) || undefined,
+        unstakedEpoch: (b.unstakedEpoch as number) ?? STAKE_EPOCH_MAX,
+      })).filter((b) => b.id);
+      assets[assetId] = {
+        assetId,
+        assetName: (data.assetName as string) || assetId,
+        balance: (data.balance as number) || 0,
+        // Use the API's precision verbatim. NEVER default to 6: many KDAs use 0
+        // (e.g. FLIPPY), and `|| 6` would both wrongly default AND turn a real 0
+        // into 6, mis-scaling balances by 10^6. Absent → 0 (per project rule).
+        precision: data.precision == null ? 0 : (Number.isFinite(Number(data.precision)) ? Number(data.precision) : 0),
+        frozenBalance: (data.frozenBalance as number) || 0,
+        unfrozenBalance: (data.unfrozenBalance as number) || 0,
+        buckets,
+        stakingType: (data.stakingType as number) || 0,
+      };
+    }
+  }
+
+  return {
+    address: account.address || address,
+    balance: account.balance || 0,
+    frozenBalance: account.frozenBalance || 0,
+    assets,
+    nonce: account.nonce || 0,
+  };
 }
 
 /** Asset metadata (logo + authoritative precision/ticker) from the Klever assets API. */

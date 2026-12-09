@@ -22,6 +22,14 @@ import type { AccountEntry } from '../lib/vaultAccounts';
 import { scopedGetFor, scopedSetFor } from '../lib/walletScope';
 import { vaultExportKeyFor } from '../lib/vault';
 
+/**
+ * Names read last time, across mounts: switching accounts remounts the whole
+ * navigator, and a fresh screen starting from an empty map showed every row
+ * as "Unnamed" until the reads finished (0.62.0). Pruned to the current
+ * account list on every read.
+ */
+let lastKnownNames: Record<string, string> = {};
+
 export default function AccountsScreen() {
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -29,7 +37,9 @@ export default function AccountsScreen() {
   const { accounts, walletAddress, refreshAccounts, switchAccount, removeAccount, client } = useConnection();
   const [busy, setBusy] = useState<string | null>(null);
   /** Per-account display names, read across namespaces without switching. */
-  const [names, setNames] = useState<Record<string, string>>({});
+  const [names, setNames] = useState<Record<string, string>>(() => lastKnownNames);
+  /** The first local read finished: only then may a nameless row say "Unnamed". */
+  const [namesRead, setNamesRead] = useState(false);
 
   useEffect(() => { void refreshAccounts(); }, [refreshAccounts]);
 
@@ -45,13 +55,20 @@ export default function AccountsScreen() {
     (isCancelled: () => boolean) => async () => {
       const out: Record<string, string> = {};
       const unresolved: string[] = [];
-      for (const a of accounts) {
-        const n = await scopedGetFor(a.a, 'ogmara.display_name');
+      // In parallel (bounded by the account cap): one slow read no longer
+      // holds back every row.
+      const read = await Promise.all(
+        accounts.map((a) => scopedGetFor(a.a, 'ogmara.display_name').catch(() => null)),
+      );
+      accounts.forEach((a, i) => {
+        const n = read[i];
         if (n) out[a.a] = n;
         else unresolved.push(a.a);
-      }
+      });
       if (isCancelled()) return;
+      lastKnownNames = out;
       setNames(out);
+      setNamesRead(true);
 
       // Accounts IMPORTED onto this device have a profile on the node but no
       // local name yet, and only the ACTIVE one gets resolved on switch — so
@@ -66,6 +83,7 @@ export default function AccountsScreen() {
           if (!name) continue;
           await scopedSetFor(addr, 'ogmara.display_name', name);
           if (isCancelled()) return;
+          lastKnownNames = { ...lastKnownNames, [addr]: name };
           setNames((prev) => ({ ...prev, [addr]: name }));
         } catch {
           // No profile, or the node is unreachable — the row falls back to
@@ -226,7 +244,7 @@ export default function AccountsScreen() {
               />
               <View style={styles.rowText}>
                 <Text style={[styles.name, { color: colors.textPrimary }]} numberOfLines={1}>
-                  {acc.label || names[acc.a] || t('accounts_unnamed')}
+                  {acc.label || names[acc.a] || (namesRead ? t('accounts_unnamed') : '…')}
                 </Text>
                 <Text style={[styles.addr, { color: colors.textSecondary }]} numberOfLines={1}>
                   {acc.a.slice(0, 12)}…{acc.a.slice(-6)}

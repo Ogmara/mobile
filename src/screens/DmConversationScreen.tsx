@@ -34,6 +34,8 @@ import {
   buildEncryptedDmEditEnvelope,
   decryptDmMessage,
   coverPeerDevices,
+  dmDevicesNeedingUpdate,
+  onDmDevicesNeedingUpdate,
   type DmDisplay,
 } from '../lib/dmCrypto';
 import { chatErrorKey } from '../lib/chatErrors';
@@ -57,6 +59,23 @@ const MAX_LOCAL_MESSAGES = 200;
  * binding one for `MAX_ROWS_PER_CONV`.
  */
 const DM_REQUESTED_LIMIT = 50;
+
+/**
+ * The i18n key for an encryption failure on send / edit, or null (show the raw
+ * message): no keys, devices without a post-quantum key, a node refusal or a
+ * node the post-quantum gate can't use (0.62.0).
+ */
+function dmSendErrorKey(e: unknown): string | null {
+  const msg = e instanceof Error ? e.message : '';
+  const name = e instanceof Error ? e.name : '';
+  if (msg.includes('RECIPIENT_NO_ENC_KEYS')) return 'e2e_recipient_no_keys';
+  if (msg.includes('RECIPIENT_NEEDS_UPDATE')) return 'dm_recipient_needs_update';
+  if (msg.includes('KEY_WRAP_PQ_REQUIRED')) return 'pq_wrap_refused';
+  if (name === 'PqNodeMismatchError') return 'pq_node_mismatch';
+  if (name === 'PqNodeNeedsUpdateError') return 'pq_node_needs_update';
+  if (name === 'PqNodeUnavailableError') return 'pq_node_unavailable';
+  return null;
+}
 
 function msgIdToHex(msgId: unknown): string {
   if (typeof msgId === 'string') return msgId;
@@ -474,7 +493,8 @@ export default function DmConversationScreen({ route, navigation }: Props) {
       } catch (e) {
         const msg = e instanceof Error ? e.message : '';
         debugLog('warn', `DM edit failed: ${msg}`);
-        showInfo(t('chat_edit'), msg.slice(0, 150));
+        const key = dmSendErrorKey(e);
+        showInfo(t('chat_edit'), key ? t(key) : msg.slice(0, 150));
       }
       return;
     }
@@ -507,11 +527,8 @@ export default function DmConversationScreen({ route, navigation }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `DM send failed: ${msg}`);
-      if (msg.includes('RECIPIENT_NO_ENC_KEYS')) {
-        showInfo(t('chat_send'), t('e2e_recipient_no_keys'));
-      } else {
-        showInfo(t('chat_send'), msg.slice(0, 150));
-      }
+      const key = dmSendErrorKey(e);
+      showInfo(t('chat_send'), key ? t(key) : msg.slice(0, 150));
     }
   }, [input, client, signer, myAddress, peerAddress, editingMsg, t, pendingEncryptedMedia]);
 
@@ -668,6 +685,14 @@ export default function DmConversationScreen({ route, navigation }: Props) {
 
   const keyExtractor = useCallback((item: ListItem) => item.key, []);
 
+  // Devices the last wrap pass skipped: no usable post-quantum key while the
+  // gate is on (0.62.0). They can't read new messages until they update.
+  const [needsUpdate, setNeedsUpdate] = useState(() => dmDevicesNeedingUpdate(peerAddress));
+  useEffect(() => {
+    setNeedsUpdate(dmDevicesNeedingUpdate(peerAddress));
+    return onDmDevicesNeedingUpdate(() => setNeedsUpdate(dmDevicesNeedingUpdate(peerAddress)));
+  }, [peerAddress]);
+
   return (
     <KeyboardAwareView
       style={[styles.container, { backgroundColor: colors.bgPrimary }]}
@@ -683,6 +708,20 @@ export default function DmConversationScreen({ route, navigation }: Props) {
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>{peerLabel}</Text>
       </View>
+      {(needsUpdate.theirs > 0 || needsUpdate.mine > 0) && (
+        <View style={[styles.pqNotice, { backgroundColor: colors.bgSecondary, borderBottomColor: colors.border }]}>
+          {needsUpdate.theirs > 0 && (
+            <Text style={{ color: colors.warning, fontSize: fontSize.xs }}>
+              {t('dm_peer_devices_need_update', { count: needsUpdate.theirs })}
+            </Text>
+          )}
+          {needsUpdate.mine > 0 && (
+            <Text style={{ color: colors.warning, fontSize: fontSize.xs }}>
+              {t('dm_own_devices_need_update', { count: needsUpdate.mine })}
+            </Text>
+          )}
+        </View>
+      )}
 
       <FlatList
         data={listItems}
@@ -772,6 +811,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
+  pqNotice: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderBottomWidth: 1, gap: 2 },
   container: { flex: 1 },
   header: {
     flexDirection: 'row',

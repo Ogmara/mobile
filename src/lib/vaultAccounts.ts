@@ -44,7 +44,34 @@ export const SS = {
   encFor: (a: string) => `ogmara.vault.encrypted_key.${a}`,
   modeFor: (a: string) => `ogmara.vault.mode.${a}`,
   encPrivFor: (a: string) => `ogmara.e2e.enc_private_key.${a}`,
+  /**
+   * Per-account X-Wing KEM seed (mobile 0.62.0, clients §8.2 "Device KEM key
+   * lifecycle"): next to the X25519 secret, `.`-separated (SecureStore keys
+   * reject `:`), deleted only together with it.
+   */
+  kemSeedFor: (a: string) => `ogmara.e2e.kem_seed.${a}`,
+  /**
+   * Device keys retired by a rotation (a confirmed `enc_key_revoked` or a lost
+   * KEM seed): APPEND-ONLY numbered archives, n = 0..MAX_RETIRED_SLOTS-1,
+   * written once and never overwritten, removed only with the account.
+   */
+  encPrivRetiredFor: (a: string, n: number) => `ogmara.e2e.enc_private_key_retired.${a}.${n}`,
+  kemSeedRetiredFor: (a: string, n: number) => `ogmara.e2e.kem_seed_retired.${a}.${n}`,
 } as const;
+
+/** Archive slots per account and kind (one rotation per account per day at most). */
+export const MAX_RETIRED_SLOTS = 16;
+
+/**
+ * Every SecureStore key of one account's E2E device identity: the X25519
+ * secret, the KEM seed and every archive slot. Account removal and the total
+ * wipe delete exactly this list (mobile 0.62.0).
+ */
+export function e2eKeysFor(a: string): string[] {
+  const out = [SS.encPrivFor(a), SS.kemSeedFor(a)];
+  for (let n = 0; n < MAX_RETIRED_SLOTS; n++) out.push(SS.encPrivRetiredFor(a, n), SS.kemSeedRetiredFor(a, n));
+  return out;
+}
 
 /** AsyncStorage keys. `::` is the established scope separator there. */
 export const AS = {

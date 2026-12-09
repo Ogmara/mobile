@@ -27,7 +27,8 @@
  */
 import {
   computeChannelScope,
-  unwrapConvKey,
+  KeyScopeKind,
+  xwingKeygen,
   randomConvKey,
   decryptDmContent,
   buildEncryptedChannelMessage,
@@ -47,8 +48,9 @@ import {
   KeyCommitmentConflictError,
   KeyEnvelopeRateLimitedError,
   KeyEnvelopeRejectedError,
+  DeviceNeedsUpdateError,
+  InvalidKemKeyError,
   OgmaraClient,
-  type WrappedKey,
   type MediaDescriptor,
   type DeviceEncKeyRecord,
   type KeyCommitmentInfo,
@@ -58,9 +60,12 @@ import {
 } from '@ogmara/sdk';
 import { decode } from '@msgpack/msgpack';
 import { getSigner, getCryptoClient, walletAddress, e2eAvailable } from './cryptoEnv';
+import { getKleverNetwork } from './klever';
+import { rowKemPub, wrapGate, type WrapGate } from './pqNode';
+import { KEY_WRAP_PQ_REQUIRED, PqNodeMismatchError, PqNodeNeedsUpdateError } from './pqPolicy';
 import { e2elog, withRetry } from './e2eDebug';
 import {
-  deviceCtx, toHex, fromHex, targetKey, toBytes,
+  deviceCtx, toHex, fromHex, targetKey, toBytes, unwrapForThisDevice,
   notifyKeyringChanged, requestVaultRestore,
   type DeviceCtx, type Target, type DmDisplay,
 } from './dmCrypto';
@@ -69,7 +74,7 @@ import {
   getScopeGeneration, registerWalletSwitchReset, scopedGetForStrict, scopedSetFor, scopedRemoveFor,
 } from './walletScope';
 import { getCurrentNodeUrl, getKnownNodes } from './api';
-import { ensureDeviceEncBinding, setBindingSettledHook } from './deviceEnc';
+import { ensureDeviceEncBinding, retiredDeviceKeys, setBindingSettledHook } from './deviceEnc';
 import { nodeHasFeature, FEATURE_KEY_COMMITMENT } from './deviceEncCore';
 import {
   classifyPeerResults, shouldRebuildPeers, planHeal, HealLedger, FloorRotationQueue,
@@ -353,6 +358,10 @@ export function clearChannelKeyCache(): void {
   lastCoverMs.clear();
   fetchingChannelKey.clear();
   resetVerifyState();
+  needsUpdate.clear();
+  for (const l of needsUpdateListeners) {
+    try { l(); } catch { /* never break the reset */ }
+  }
 }
 
 // --- Key status (UI) --------------------------------------------------------------------
@@ -436,6 +445,8 @@ function peersFor(acct: Acct, homeNetwork: string): Promise<PeerList> {
     const signer = getSigner();
     if (!signer || !acct.stillValid()) return { clients: [], unreachable: 0, builtAt: Date.now() };
     const known = (await getKnownNodes()).filter((u) => hostOf(u) !== hostOf(home));
+    // Peer clients refuse a node on another network themselves (clients 5b).
+    const configured = await getKleverNetwork();
     const seen = new Set<string>();
     const out: OgmaraClient[] = [];
     let unreachable = 0;
@@ -444,7 +455,7 @@ function peersFor(acct: Acct, homeNetwork: string): Promise<PeerList> {
       const h = hostOf(url);
       if (seen.has(h)) continue;
       seen.add(h);
-      const c = new OgmaraClient({ nodeUrl: url, timeout: 10_000 });
+      const c = new OgmaraClient({ nodeUrl: url, timeout: 10_000, expectedNetwork: configured });
       // `withSigner` re-points the SHARED signer's network resolver at the
       // peer; keep the home client's resolver (the peer is only ever read).
       const prevProvider = signer.networkProvider;
@@ -518,6 +529,27 @@ function makePeerCommitments(acct: Acct, channelId: number, homeNetwork: string)
 async function getChannelTargets(
   acct: Acct, channelId: number, isPrivate: boolean, covered?: ReadonlySet<string>,
   /** Set to true when the pass could not resolve every member (proofs / enc keys missing). */
+  out?: { incomplete: boolean },
+): Promise<Target[]> {
+  const targets = await getChannelTargetsRaw(acct, channelId, isPrivate, covered, out);
+  // 0.62.0: each target's X-Wing key, verified (verifyEncKeyKem → `bound` for
+  // exactly that row) for the CONFIGURED network; `undefined` = no usable key.
+  const network = await getKleverNetwork();
+  const withKem: Target[] = [];
+  let i = 0;
+  for (const t of targets as Array<Target & { row?: unknown }>) {
+    // An uncached verdict is an Ed25519 verify on the JS thread: let the UI
+    // breathe on large channels (audit N6).
+    if (++i % 8 === 0) await yieldToUi();
+    const kemPub = t.row ? await rowKemPub(t.row as DeviceEncKeyRecord, t.target, network) : undefined;
+    if (!acct.stillValid()) throw new AccountChangedError();
+    withKem.push({ target: t.target, deviceId: t.deviceId, encPub: t.encPub, createdAt: t.createdAt, kemPub });
+  }
+  return withKem;
+}
+
+async function getChannelTargetsRaw(
+  acct: Acct, channelId: number, isPrivate: boolean, covered?: ReadonlySet<string>,
   out?: { incomplete: boolean },
 ): Promise<Target[]> {
   const client = acctClient(acct);
@@ -598,17 +630,58 @@ async function getChannelTargets(
     }
     if (!acct.stillValid()) throw new AccountChangedError();
     for (const k of keys) {
-      raw.push({ target: m.address, deviceId: k.device_id, encPub: k.enc_pub, createdAt: k.created_at ?? 0 });
+      raw.push({ target: m.address, deviceId: k.device_id, encPub: k.enc_pub, createdAt: k.created_at ?? 0, row: k } as Target & { row: unknown });
     }
   }
   return dedupTargets(raw);
 }
 
 /** Map a cover target to the SDK's shape (invalid enc keys dropped). */
-function toEpochTarget(t: Target): EpochKeyTarget | null {
+function toEpochTarget(t: Target, hybrid = false): EpochKeyTarget | null {
   if (typeof t.encPub !== 'string' || !/^[0-9a-fA-F]{64}$/.test(t.encPub)) return null;
   if (typeof t.deviceId !== 'string' || t.deviceId.length === 0) return null;
-  return { target: t.target, deviceId: t.deviceId.toLowerCase(), encPub: fromHex(t.encPub) };
+  // Its verified KEM key only when the node takes hybrid wraps (0.62.0).
+  return { target: t.target, deviceId: t.deviceId.toLowerCase(), encPub: fromHex(t.encPub), kemPub: hybrid ? t.kemPub : undefined };
+}
+
+/**
+ * Member devices the last wrap pass for a channel could not wrap to because
+ * they have no usable KEM key while the post-quantum gate is on (protocol
+ * §8.1.6: "device needs update"), split into other members' and our own.
+ */
+const needsUpdate = new Map<number, { members: number; mine: number }>();
+const needsUpdateListeners = new Set<() => void>();
+export function channelDevicesNeedingUpdate(channelId: number): { members: number; mine: number } {
+  return needsUpdate.get(channelId) ?? { members: 0, mine: 0 };
+}
+export function onChannelDevicesNeedingUpdate(fn: () => void): () => void {
+  needsUpdateListeners.add(fn);
+  return () => needsUpdateListeners.delete(fn);
+}
+/** The status detail of a PQ wrap-gate refusal, or null (any other error). */
+function pqProblem(e: unknown): 'pq_mismatch' | 'pq_node_update' | null {
+  if (e instanceof PqNodeMismatchError) return 'pq_mismatch';
+  if (e instanceof PqNodeNeedsUpdateError) return 'pq_node_update';
+  return null;
+}
+
+/** Whether `t` can take a wrap under `gate` (else it needs an app update). */
+const wrappable = (gate: WrapGate, t: Target) => !gate.pqRequired || (gate.hybrid && !!t.kemPub);
+function noteNeedsUpdate(acct: Acct, channelId: number, gate: WrapGate, targets: readonly Target[]): void {
+  if (!acct.stillValid()) return;
+  let members = 0;
+  let mine = 0;
+  for (const t of targets) {
+    if (wrappable(gate, t)) continue;
+    if (t.target === acct.account) mine++;
+    else members++;
+  }
+  const cur = needsUpdate.get(channelId);
+  if (cur && cur.members === members && cur.mine === mine) return;
+  needsUpdate.set(channelId, { members, mine });
+  for (const l of needsUpdateListeners) {
+    try { l(); } catch { /* never break covering */ }
+  }
 }
 
 /**
@@ -678,6 +751,38 @@ const fetchingChannelKey = new Map<string, Promise<FetchResult>>();
 
 /** Fetch + unwrap MY wrapped channel key for `epoch` (latest if omitted). */
 type FetchResult = { key: Uint8Array; epoch: number; author?: string } | 'missing' | 'corrupt';
+/**
+ * `verifyChannelKeyWrap`, and when only the UNWRAP failed, again with each of
+ * this account's retired device keys (security audit W2): a wrap made to this
+ * device before a device-key rotation must stay readable — the node's slot
+ * for (device, epoch) already holds it, so nobody re-wraps to the new key.
+ * Retired keys are wiped after use. Never relaxes any other check.
+ */
+async function verifyChannelKeyWrapAnyKey(
+  env: Parameters<typeof verifyChannelKeyWrap>[0],
+  ctx: Parameters<typeof verifyChannelKeyWrap>[1],
+): Promise<Awaited<ReturnType<typeof verifyChannelKeyWrap>>> {
+  const v = await verifyChannelKeyWrap(env, ctx);
+  if (v.ok || v.reason !== 'unwrap_failed') return v;
+  const retired = await retiredDeviceKeys(ctx.self).catch(() => ({ encPrivs: [], kemSeeds: [] }));
+  try {
+    // Classic wraps open with an old enc key; hybrid ones need only the seed.
+    for (const encPriv of retired.encPrivs) {
+      await yieldToUi();
+      const r = await verifyChannelKeyWrap(env, { ...ctx, encPriv, kemSeed: undefined });
+      if (r.ok) return r;
+    }
+    for (const kemSeed of retired.kemSeeds) {
+      await yieldToUi();
+      const r = await verifyChannelKeyWrap(env, { ...ctx, kemSeed });
+      if (r.ok) return r;
+    }
+    return v;
+  } finally {
+    for (const b of [...retired.encPrivs, ...retired.kemSeeds]) b.fill(0);
+  }
+}
+
 async function fetchChannelKey(
   ctx: DeviceCtx, channelId: number, scope: Uint8Array, scopeHex: string, epoch?: number,
 ): Promise<FetchResult> {
@@ -740,8 +845,9 @@ async function fetchChannelKeyUncached(
     if (!sameAccount()) return 'missing';
     let undecided = false;
     await yieldToUi(); // Ed25519 verify + X25519 unwrap on the JS thread
-    const v = await verifyChannelKeyWrap(env, {
+    const v = await verifyChannelKeyWrapAnyKey(env, {
       self: ctx.wallet, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv, epoch,
+      kemSeed: ctx.kemSeed ?? undefined,
       isVerifiedMember: async (w) => {
         const r = await isVerifiedMemberFor(client, ctx.wallet, sameAccount, channelId, w);
         if (r === null) undecided = true;
@@ -786,8 +892,19 @@ async function fetchChannelKeyUncached(
     return 'corrupt';
   }
   try {
-    const wrapped: WrappedKey = { ephPub: fromHex(env.eph_pub), nonce: fromHex(env.nonce), wrapped: fromHex(env.wrapped) };
-    const key = unwrapConvKey(wrapped, ctx.encPriv, scope); // salt = channel scope (matches wrap)
+    // Dispatch on wrap_alg (absent = classic, salt = channel scope; 1 = X-Wing,
+    // bound to scope, kind, epoch and OUR device id). Never falls back.
+    const key = await unwrapForThisDevice(
+      ctx,
+      {
+        ephPub: fromHex(env.eph_pub),
+        nonce: fromHex(env.nonce),
+        wrapped: fromHex(env.wrapped),
+        wrapAlg: env.wrap_alg ?? null,
+        kemCt: typeof env.kem_ct === 'string' ? fromHex(env.kem_ct) : null,
+      },
+      { keyScope: scope, scopeKind: KeyScopeKind.Channel, epoch: ep, deviceId: ctx.deviceId },
+    );
     // A commitment-less key never replaces (or shadows) a key we hold; the
     // keyring refuses a commitment-less duplicate at an occupied epoch and
     // node-served keys beyond its caps — `refused` is respected (no fallback).
@@ -958,19 +1075,29 @@ async function makeEpochIo(
   const signer = ctx.signer!;
   const network = await client.getNetwork();
   if (!acct.stillValid()) throw new AccountChangedError();
+  // Post-quantum gate (0.62.0), decided once before anything is published:
+  // throws PqNode*Error on a node that can't / mustn't take our wraps.
+  const gate = await wrapGate();
+  if (!acct.stillValid()) throw new AccountChangedError();
+  const configured = await getKleverNetwork();
   const encPubHex = encPublicKeyHex(ctx.encPriv).toLowerCase();
   const self = acct.account!;
+  // Our own wrap is hybrid when the node takes hybrid wraps and this device has a KEM key.
+  const selfKemPub = gate.hybrid && ctx.kemSeed ? xwingKeygen(ctx.kemSeed) : undefined;
   const ownWrap = makeOwnWrapFetcher(
     { getKeyEnvelope: (s, d, a, e, o) => guarded(acct.stillValid, () => client.getKeyEnvelope(s, d, a, e, o))() },
     {
-      self, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv,
+      self, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv, kemSeed: ctx.kemSeed ?? undefined,
       isVerifiedMember: async (w) => (await isVerifiedMemberFor(client, self, acct.stillValid, channelId, w)) === true,
     },
     (reason) => e2elog('epoch: own wrap rejected', { channelId, reason }),
   );
   return {
     channelId,
-    self: { wallet: self, deviceId: ctx.deviceId.toLowerCase(), signingAddress: signer.signingAddress, encPub: fromHex(encPubHex) },
+    self: {
+      wallet: self, deviceId: ctx.deviceId.toLowerCase(), signingAddress: signer.signingAddress,
+      encPub: fromHex(encPubHex), kemPub: selfKemPub,
+    },
     stillValid: acct.stillValid,
     getCommitment: (e) => client.getKeyCommitment(channelId, e),
     fetchOwnWrap: ownWrap,
@@ -982,15 +1109,19 @@ async function makeEpochIo(
       return !!row && (await verifyEncKeyBinding(row as DeviceEncKeyRecord, self, network)).status === 'bound';
     },
     listTargets: async () => {
-      const ts = (await getChannelTargets(acct, channelId, isPrivate))
-        .map(toEpochTarget).filter((t): t is EpochKeyTarget => t !== null);
+      const raw = await getChannelTargets(acct, channelId, isPrivate);
+      noteNeedsUpdate(acct, channelId, gate, raw);
+      const ts = raw.map((t) => toEpochTarget(t, gate.hybrid)).filter((t): t is EpochKeyTarget => t !== null);
       listed.ids = ts.map(targetIdOf);
       return ts;
     },
     publish: async (t, key, keyTs, e) => {
       // A NEW envelope (new timestamp → new msg_id) on every call, never cached bytes.
+      // DeviceNeedsUpdateError / InvalidKemKeyError are reported by the SDK as
+      // rejected targets (never retried, never wrapped classic).
       const bytes = await buildChannelEpochKeyEnvelope(signer, {
         channelId, epoch: e, key, keyTs, target: t.target, deviceId: t.deviceId, encPub: t.encPub,
+        kemPub: gate.hybrid ? t.kemPub : undefined, network: configured, pqRequired: gate.pqRequired,
       });
       if (!acct.stillValid()) throw new AccountChangedError();
       return client.publishChannelKeyEnvelope(bytes);
@@ -1097,6 +1228,14 @@ function startEstablish(
     });
   })().catch((e): EpochFlowResult => {
     if (e instanceof AccountChangedError || !acct.stillValid()) return { kind: 'aborted' };
+    // A node that disagrees on the PQ activation, or can't store hybrid wraps
+    // while the gate is on, gets no wrap: shown, never retried in a loop
+    // (an unreachable `/health` stays a retryable `pending`).
+    const pq = pqProblem(e);
+    if (pq) {
+      e2elog('epoch: wrap gate refused on this node — not establishing', { channelId, epoch, why: pq });
+      return { kind: 'problem', epoch, code: 'failed', detail: pq };
+    }
     e2elog('epoch: establish failed', { channelId, epoch, err: (e as Error)?.message });
     return { kind: 'pending', epoch, reason: 'error' };
   }).then((r) => {
@@ -1286,18 +1425,39 @@ export async function coverChannelMembers(channelId: number, isPrivate: boolean 
     const key = entry.key;
     const epoch = entry.epoch;
     const signer = ctx.signer!;
+    // Post-quantum gate (0.62.0): devices that can't take a wrap are skipped
+    // (not recorded as covered: picked up once they update), never classic.
+    const gate = await wrapGate();
+    if (!acct.stillValid()) return;
+    const configured = await getKleverNetwork();
+    noteNeedsUpdate(acct, channelId, gate, missing);
+    const toWrap = missing.filter((t) => wrappable(gate, t));
+    /** Targets the SDK refused to wrap to (no usable KEM key): not covered, picked up after they update. */
+    const unwrappable = new Set<string>();
+    let pqRefused = false;
     let stop = false;
     const n = await publishToTargets(
-      missing,
+      toWrap,
       () => acct.stillValid() && !stop,
       async (tg) => {
-        const et = toEpochTarget(tg);
+        const et = toEpochTarget(tg, gate.hybrid);
         if (!et) return;
         await yieldToUi();
         if (!acct.stillValid()) throw new AccountChangedError();
-        const bytes = await buildChannelEpochKeyEnvelope(signer, {
-          channelId, epoch, key, keyTs: pair.keyTs, target: et.target, deviceId: et.deviceId, encPub: et.encPub,
-        });
+        let bytes: Uint8Array;
+        try {
+          bytes = await buildChannelEpochKeyEnvelope(signer, {
+            channelId, epoch, key, keyTs: pair.keyTs, target: et.target, deviceId: et.deviceId, encPub: et.encPub,
+            kemPub: et.kemPub, network: configured, pqRequired: gate.pqRequired,
+          });
+        } catch (e) {
+          // One device's bad / missing KEM key must not stop the others.
+          if (e instanceof DeviceNeedsUpdateError || e instanceof InvalidKemKeyError) {
+            unwrappable.add(targetKey(tg));
+            return;
+          }
+          throw e;
+        }
         if (!acct.stillValid()) throw new AccountChangedError();
         try {
           await client.publishChannelKeyEnvelope(bytes);
@@ -1312,21 +1472,36 @@ export async function coverChannelMembers(channelId: number, isPrivate: boolean 
           if (e instanceof KeyEnvelopeRateLimitedError) { stop = true; return; }
           if (e instanceof KeyEnvelopeRejectedError) {
             e2elog('channel cover: target rejected', { channelId, epoch, code: e.code });
+            // A classic wrap refused after activation: shown (never re-sent
+            // classic); the target counts as done for this epoch.
+            if (e.code === KEY_WRAP_PQ_REQUIRED) {
+              pqRefused = true;
+              if (getChannelKeyStatus(channelId).state === 'idle') setStatus(channelId, { state: 'problem', code: 'failed', detail: 'pq_required' });
+            }
             return;
           }
           throw e;
         }
       },
-      (tg) => { done.add(targetKey(tg)); },
+      (tg) => { if (!unwrappable.has(targetKey(tg))) done.add(targetKey(tg)); },
     );
     if (n === null && !acct.stillValid()) throw new AccountChangedError();
     wrappedToDevices.set(k, done);
     if (stop) lastCoverMs.set(channelId, Date.now());
+    // This node took our wraps again: drop a PQ notice an earlier pass set.
+    const cur = getChannelKeyStatus(channelId);
+    if (!pqRefused && cur.state === 'problem' && typeof cur.detail === 'string' && cur.detail.startsWith('pq_')) {
+      setStatus(channelId, { state: 'idle' });
+    }
     e2elog('channel cover: wrapped to new devices', { channelId, count: n ?? 0, private: isPrivate });
   } catch (e) {
-    // Account change / unsafe pass: keep the throttle (no tight retry loop);
-    // any other failure may retry on the next trigger.
-    if (!(e instanceof AccountChangedError) && !(e instanceof CoverSkippedError)) lastCoverMs.set(channelId, 0);
+    // Account change / unsafe pass / a node the PQ gate refuses: keep the
+    // throttle (no tight retry loop); any other failure may retry on the next trigger.
+    const pq = pqProblem(e);
+    if (pq && acct.stillValid() && getChannelKeyStatus(channelId).state === 'idle') {
+      setStatus(channelId, { state: 'problem', code: 'failed', detail: pq });
+    }
+    if (!(e instanceof AccountChangedError) && !(e instanceof CoverSkippedError) && !pq) lastCoverMs.set(channelId, 0);
     e2elog('channel cover skipped', { err: (e as Error)?.message, kind: (e as Error)?.name });
   }
 }

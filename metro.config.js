@@ -24,6 +24,12 @@ const FORCED_SINGLETONS = [
   '@noble/hashes',
   '@noble/ciphers',
   '@msgpack/msgpack',
+  // 0.62.0 (post-quantum, sdk-js 0.74.0): X-Wing (ML-KEM + X25519) and the
+  // X25519 backend. One copy each, so the SDK and the app share one instance
+  // (and one @noble/hashes underneath).
+  '@noble/post-quantum',
+  '@noble/curves',
+  'tweetnacl',
 ];
 
 config.resolver.extraNodeModules = {
@@ -31,6 +37,9 @@ config.resolver.extraNodeModules = {
   '@noble/hashes': path.resolve(mobileModules, '@noble/hashes'),
   '@noble/ciphers': path.resolve(mobileModules, '@noble/ciphers'),
   '@msgpack/msgpack': path.resolve(mobileModules, '@msgpack/msgpack'),
+  '@noble/post-quantum': path.resolve(mobileModules, '@noble/post-quantum'),
+  '@noble/curves': path.resolve(mobileModules, '@noble/curves'),
+  tweetnacl: path.resolve(mobileModules, 'tweetnacl'),
 };
 
 config.resolver.nodeModulesPaths = [

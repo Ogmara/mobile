@@ -20,14 +20,21 @@ import {
   buildDeviceEncBinding,
   buildDeviceEncRevoke,
   verifyEncKeyBinding,
+  verifyEncKeyKem,
+  kemPublicKeyHex,
+  xwingRandomSeed,
   type WalletSignFn,
   type DeviceEncKeyRecord,
 } from '@ogmara/sdk';
 import * as SecureStore from 'expo-secure-store';
 import { getWalletScope, scopedGetFor, scopedSetFor } from './walletScope';
-import { isValidAddress } from './vaultAccounts';
+import { isValidAddress, SS, MAX_RETIRED_SLOTS, e2eKeysFor } from './vaultAccounts';
+import { nodePqState } from './pqNode';
+import { ENC_KEY_REVOCATIONS_FULL, ENC_KEY_REVOKED, nodeErrorCode } from './pqPolicy';
+import { otherKnownNodes, peerClient } from './keyVaultV2Peers';
+import { getKleverNetwork } from './klever';
 import { getSetting, setSetting } from './settings';
-import { walletAddress, signClaim, getCryptoClient, e2eAvailable } from './cryptoEnv';
+import { walletAddress, signClaim, getCryptoClient, e2eAvailable, getSigner } from './cryptoEnv';
 import { e2elog, withRetry, isRateLimit } from './e2eDebug';
 import { RebindBackoff, nodeReportsBinding, selectStaleOwnRows } from './deviceEncCore';
 
@@ -98,10 +105,38 @@ export async function getOrCreateDeviceId(): Promise<string> {
   return id;
 }
 
-/** Load or create the device X25519 encryption keypair, persisting the secret. */
-export async function getOrCreateEncKeypair(): Promise<{ privateKey: Uint8Array; publicKeyHex: string }> {
+type EncKp = { privateKey: Uint8Array; publicKeyHex: string };
+/** One enc-key load/creation in flight per slot (no two callers ever mint different keys). */
+const encCreating = new Map<string, Promise<EncKp>>();
+const SECURE_OPTS = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+
+/**
+ * Load or create the device X25519 encryption keypair, persisting the secret —
+ * single-flight per slot (mobile 0.62.0): a rotation can empty the slot
+ * mid-session and many `deviceCtx()` callers (one per decrypt) run at once.
+ * Each caller gets its own copy.
+ */
+export async function getOrCreateEncKeypair(): Promise<EncKp> {
   const slot = encPrivKey();
-  const stored = await SecureStore.getItemAsync(slot).catch(() => null);
+  const addr = getWalletScope();
+  // Never load / mint while a rotation of this account is moving the slots.
+  const rot = addr ? rotating.get(addr) : undefined;
+  if (rot) await rot.catch(() => undefined);
+  let p = encCreating.get(slot);
+  if (!p) {
+    p = loadOrCreateEncKeypair(slot).finally(() => {
+      if (encCreating.get(slot) === p) encCreating.delete(slot);
+    });
+    encCreating.set(slot, p);
+  }
+  const kp = await p;
+  return { privateKey: kp.privateKey.slice(), publicKeyHex: kp.publicKeyHex };
+}
+
+async function loadOrCreateEncKeypair(slot: string): Promise<EncKp> {
+  // A read that THROWS aborts: minting over a key we could not read would
+  // orphan every wrap to it (same rule as the KEM seed).
+  const stored = await SecureStore.getItemAsync(slot);
   if (stored) {
     const privateKey = hexToBytes(stored);
     return { privateKey, publicKeyHex: encPublicKeyHex(privateKey) };
@@ -114,11 +149,216 @@ export async function getOrCreateEncKeypair(): Promise<{ privateKey: Uint8Array;
   if (slot === ENC_PRIV_KEY_BASE) {
     throw new Error('No account is active — refusing to create a device encryption key');
   }
+  // The slot was captured for an account that may no longer be active.
+  // Also the active WALLET: account removal tears the session down (wallet
+  // null) while the scope still points at the account being wiped, and a
+  // mint then would write key material back after `e2eKeysFor` deleted it.
+  const w = walletAddress();
+  if (encPrivKey() !== slot || !w || slot !== SS.encPrivFor(w)) {
+    throw new Error('The active account changed — refusing to create a device encryption key');
+  }
   const kp = generateDeviceEncKeypair();
-  await SecureStore.setItemAsync(slot, bytesToHex(kp.privateKey), {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-  });
+  await SecureStore.setItemAsync(slot, bytesToHex(kp.privateKey), SECURE_OPTS);
+  // Read back and adopt what is stored (verify-then-commit).
+  const back = await SecureStore.getItemAsync(slot).catch(() => null);
+  if (!back) throw new Error('device encryption key did not persist');
+  if (back !== bytesToHex(kp.privateKey)) {
+    kp.privateKey.fill(0);
+    const privateKey = hexToBytes(back);
+    return { privateKey, publicKeyHex: encPublicKeyHex(privateKey) };
+  }
   return kp;
+}
+
+// --- Device KEM key (X-Wing, post-quantum — protocol §2.4, clients §8.2) ---
+
+/** This account's device KEM key (X-Wing seed + its public key). */
+export interface DeviceKem {
+  seed: Uint8Array;
+  kemPubHex: string;
+}
+
+const kemMemo = new Map<string, DeviceKem>();
+const kemCreating = new Map<string, Promise<DeviceKem>>();
+
+/** Account switch / sign-out: wipe the in-memory KEM seeds (clients §8.2). */
+export function clearDeviceKemCache(): void {
+  for (const k of kemMemo.values()) k.seed.fill(0);
+  kemMemo.clear();
+  kemCreating.clear();
+}
+
+/**
+ * Load or create THIS ACCOUNT's device KEM key (mobile 0.62.0): a random
+ * X-Wing seed in SecureStore (`ogmara.e2e.kem_seed.<address>`), never
+ * device-global, never derived from the wallet key, never in the key vault,
+ * read back before first use, deleted only with the account's enc key. The
+ * returned `seed` is a copy: the caller may wipe it.
+ */
+export async function getOrCreateKemSeed(): Promise<DeviceKem> {
+  const addr = getWalletScope();
+  if (!addr || !isValidAddress(addr)) throw new Error('No account is active — refusing to create a device KEM key');
+  const rot = rotating.get(addr);
+  if (rot) await rot.catch(() => undefined);
+  const slot = SS.kemSeedFor(addr);
+  const copy = (k: DeviceKem): DeviceKem => ({ seed: k.seed.slice(), kemPubHex: k.kemPubHex });
+  const memo = kemMemo.get(slot);
+  if (memo) return copy(memo);
+  let p = kemCreating.get(slot);
+  if (!p) {
+    p = (async (): Promise<DeviceKem> => {
+      // A read that THROWS aborts (never "absent"): creating a seed over one we
+      // could not read would orphan every hybrid wrap to it (audit N2).
+      const read = async () => {
+        const v = await SecureStore.getItemAsync(slot);
+        return v && /^[0-9a-f]{64}$/.test(v) ? hexToBytes(v) : null;
+      };
+      let seed = await read();
+      if (!seed) {
+        // Scope AND active wallet (see loadOrCreateEncKeypair: account removal).
+        if (getWalletScope() !== addr || walletAddress() !== addr) {
+          throw new Error('The active account changed — refusing to create a device KEM key');
+        }
+        const fresh = xwingRandomSeed();
+        await SecureStore.setItemAsync(slot, bytesToHex(fresh), SECURE_OPTS);
+        seed = await read();
+        if (!seed) throw new Error('device KEM key did not persist');
+        fresh.fill(0); // `seed` is what is stored (adopted if another writer won)
+      }
+      return { seed, kemPubHex: kemPublicKeyHex(seed) };
+    })().finally(() => {
+      if (kemCreating.get(slot) === p) kemCreating.delete(slot);
+    });
+    kemCreating.set(slot, p);
+  }
+  const k = await p;
+  if (getWalletScope() === addr) kemMemo.set(slot, k);
+  return copy(k);
+}
+
+/** The persisted "device keys rotated" time, per account. */
+const ROTATED_BASE = 'ogmara.e2e.keysRotatedAt';
+const ROTATE_MIN_GAP_MS = 24 * 3_600_000;
+const MAX_CONFIRM_PEERS = 3;
+/** One rotation per account at a time. */
+const rotating = new Map<string, Promise<'rotated' | 'changed' | 'skipped'>>();
+/** Bumped on every completed rotation: caches of the device keys (dmCrypto `deviceCtx`) key on it. */
+let keysRotation = 0;
+export function deviceKeysRotation(): number {
+  return keysRotation;
+}
+
+/**
+ * Does ANOTHER known node (history only, configured network, `pq_kem_v1`)
+ * also refuse `envelope` (our binding) as revoked? One node's answer is never
+ * enough to rotate (protocol §2.4). A peer that accepts it, or can't be
+ * asked, is no confirmation.
+ */
+async function revokeConfirmedByPeer(wallet: string, envelope: Uint8Array): Promise<boolean> {
+  const signer = getSigner();
+  if (!signer) return false;
+  const network = await getKleverNetwork();
+  for (const u of (await otherKnownNodes()).slice(0, MAX_CONFIRM_PEERS)) {
+    if (walletAddress() !== wallet) return false;
+    try {
+      const c = await peerClient(u, signer);
+      const h = await c.health();
+      if (h.network !== network || !(Array.isArray(h.features) && h.features.includes('pq_kem_v1'))) continue;
+      await c.publishEncKeyEnvelope(wallet, envelope);
+      return false; // the peer took our binding: not revoked there
+    } catch (e) {
+      if (nodeErrorCode(e) === ENC_KEY_REVOKED) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Mint a NEW enc key and KEM seed: after a revoke confirmed by a second node,
+ * or when our own row carries ANOTHER wallet-signed KEM key for our enc_pub
+ * (a lost seed). Compare-and-swap on the judged key, append-only numbered
+ * archives (never overwritten), read back before the live slots go; at most
+ * once per account per day (latch after the effect); a full archive stops
+ * automatic rotation.
+ */
+function rotateDeviceKeys(wallet: string, why: string, judgedEncHex: string): Promise<'rotated' | 'changed' | 'skipped'> {
+  const prev = rotating.get(wallet);
+  if (prev) return prev.then(() => 'changed' as const, () => 'changed' as const);
+  const p = rotateLocked(wallet, why, judgedEncHex).finally(() => {
+    if (rotating.get(wallet) === p) rotating.delete(wallet);
+  });
+  rotating.set(wallet, p);
+  return p;
+}
+
+async function rotateLocked(wallet: string, why: string, judgedEncHex: string): Promise<'rotated' | 'changed' | 'skipped'> {
+  if (walletAddress() !== wallet || getWalletScope() !== wallet || !isValidAddress(wallet)) return 'skipped';
+  const last = Number((await scopedGetFor(wallet, ROTATED_BASE)) ?? 0);
+  const now = Date.now();
+  if (Number.isFinite(last) && last > 0 && now - last < ROTATE_MIN_GAP_MS) {
+    e2elog('binding: device-key rotation already ran recently (skipped)', { why });
+    return 'skipped';
+  }
+  if ((await SecureStore.getItemAsync(SS.encPrivFor(wallet)).catch(() => null)) !== judgedEncHex) {
+    e2elog('binding: device keys were already rotated', { why });
+    return 'changed';
+  }
+  // Archive probe without `.catch`: an unreadable slot aborts the rotation
+  // rather than being reused (append-only, never overwritten; audit N2).
+  let n = -1;
+  for (let i = 0; i < MAX_RETIRED_SLOTS; i++) {
+    const e = await SecureStore.getItemAsync(SS.encPrivRetiredFor(wallet, i));
+    const k = await SecureStore.getItemAsync(SS.kemSeedRetiredFor(wallet, i));
+    if (!e && !k) {
+      n = i;
+      break;
+    }
+  }
+  if (n < 0) {
+    e2elog('binding: retired-key archive full — not rotating automatically', { why });
+    return 'skipped';
+  }
+  // Re-checked before every write: an account removed meanwhile must not get
+  // its key material written back after `e2eKeysFor` deleted it (audit N3).
+  const stillOurs = () => walletAddress() === wallet && getWalletScope() === wallet;
+  const live: string[] = [];
+  for (const [from, to] of [
+    [SS.encPrivFor(wallet), SS.encPrivRetiredFor(wallet, n)],
+    [SS.kemSeedFor(wallet), SS.kemSeedRetiredFor(wallet, n)],
+  ] as const) {
+    const v = await SecureStore.getItemAsync(from);
+    if (!v) continue;
+    if (!stillOurs()) return 'skipped';
+    await SecureStore.setItemAsync(to, v, SECURE_OPTS);
+    if ((await SecureStore.getItemAsync(to)) !== v) throw new Error('retired device key did not persist');
+    live.push(from);
+  }
+  if (!stillOurs()) return 'skipped';
+  for (const k of live) await SecureStore.deleteItemAsync(k);
+  await scopedSetFor(wallet, ROTATED_BASE, String(now));
+  kemMemo.get(SS.kemSeedFor(wallet))?.seed.fill(0);
+  kemMemo.delete(SS.kemSeedFor(wallet));
+  kemCreating.delete(SS.kemSeedFor(wallet));
+  encCreating.delete(SS.encPrivFor(wallet));
+  keysRotation++;
+  e2elog('binding: new device keys minted', { why });
+  return 'rotated';
+}
+
+/** This account's archived (rotated) device secrets, for an unwrap fallback. */
+export async function retiredDeviceKeys(wallet: string): Promise<{ encPrivs: Uint8Array[]; kemSeeds: Uint8Array[] }> {
+  const encPrivs: Uint8Array[] = [];
+  const kemSeeds: Uint8Array[] = [];
+  if (!isValidAddress(wallet)) return { encPrivs, kemSeeds };
+  const ok = (v: string | null) => (v && /^[0-9a-f]{64}$/i.test(v) ? hexToBytes(v) : null);
+  for (let n = 0; n < MAX_RETIRED_SLOTS; n++) {
+    const e = ok(await SecureStore.getItemAsync(SS.encPrivRetiredFor(wallet, n)).catch(() => null));
+    const k = ok(await SecureStore.getItemAsync(SS.kemSeedRetiredFor(wallet, n)).catch(() => null));
+    if (!e && !k) break;
+    if (e) encPrivs.push(e);
+    if (k) kemSeeds.push(k);
+  }
+  return { encPrivs, kemSeeds };
 }
 
 /**
@@ -162,6 +402,10 @@ async function revokeStaleEncKeys(
       e2elog('revoked stale enc_pub', { deviceId, staleEncPub: k.enc_pub });
     }
   } catch (e) {
+    if (nodeErrorCode(e) === ENC_KEY_REVOCATIONS_FULL) {
+      e2elog('stale enc_pub NOT revoked: the wallet has too many revoked keys (enc_key_revocations_full)');
+      return;
+    }
     e2elog('stale enc-key revoke skipped', { err: (e as Error)?.message });
   }
 }
@@ -208,7 +452,7 @@ export async function ensureDeviceEncBinding(): Promise<void> {
   return p;
 }
 
-async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
+async function ensureDeviceEncBindingFor(wallet: string, afterRotation = false): Promise<void> {
   const client = getCryptoClient();
   if (!client) return;
 
@@ -220,7 +464,26 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
   // `revokeStaleEncKeys` below revokes the old account's real key, making
   // every envelope already wrapped to it permanently undecryptable.
   if (walletAddress() !== wallet) return;
-  const marker = `v2:${wallet}:${kp.publicKeyHex}`;
+  // Post-quantum (mobile 0.62.0, clients §8.2): on a node that takes v2
+  // bindings (`pq_kem_v1`) our row must carry OUR verified X-Wing key. An
+  // unreadable `/health` decides nothing (a v1 binding there would downgrade).
+  const pqState = await nodePqState();
+  if (walletAddress() !== wallet) return;
+  if (!pqState.reachable) {
+    e2elog('binding: node /health unavailable — binding check postponed');
+    return;
+  }
+  const kem = pqState.pqKem ? await getOrCreateKemSeed() : null;
+  kem?.seed.fill(0); // only the public key is needed below
+  if (walletAddress() !== wallet) return;
+  const marker = kem
+    ? `v3:${wallet}:${kp.publicKeyHex}:${kem.kemPubHex.slice(0, 32)}`
+    : `v2:${wallet}:${kp.publicKeyHex}`;
+  // A v3 marker also covers a node without `pq_kem_v1`.
+  const markerOk = async () => {
+    const stored = (await getSetting('encKeyBound')) ?? '';
+    return stored === marker || (!kem && stored.startsWith(`v3:${wallet}:${kp.publicKeyHex}:`));
+  };
   const deviceId = await getOrCreateDeviceId();
 
   // Registry-verified (not just the local marker): confirm the node actually has THIS
@@ -228,6 +491,10 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
   let registryOk = false;
   /** Our row exists with our CURRENT enc_pub but the node serves it `bound: false`. */
   let ownRowUnbound = false;
+  /** Our bound row lacks OUR verified KEM key on a `pq_kem_v1` node. */
+  let needsKem = false;
+  /** Our enc_pub carries ANOTHER wallet-signed KEM key (a lost seed). */
+  let kemConflict = false;
   try {
     const { keys } = await client.getEncKeys(wallet);
     const mine = keys.find((k) => (k.device_id ?? '').toLowerCase() === deviceId.toLowerCase()
@@ -239,15 +506,32 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
     // re-binds). `bound` absent = an older node that doesn't report it: ok.
     const encMatches = !!mine && (mine.enc_pub ?? '').toLowerCase() === kp.publicKeyHex.toLowerCase();
     ownRowUnbound = encMatches && (mine as { bound?: boolean }).bound === false;
-    registryOk = encMatches && !ownRowUnbound;
+    if (encMatches && !ownRowUnbound && kem) {
+      const v = await verifyEncKeyKem(mine as DeviceEncKeyRecord, wallet, await client.getNetwork());
+      if (walletAddress() !== wallet) return;
+      const served = v.status === 'bound' ? bytesToHex(v.kemPub) : null;
+      if (served === kem.kemPubHex) needsKem = false;
+      else if (served) kemConflict = true;
+      else needsKem = true;
+    }
+    registryOk = encMatches && !ownRowUnbound && !needsKem;
     e2elog('binding check', {
       wallet, deviceId, localEncPub: kp.publicKeyHex,
       registryEncPub: mine?.enc_pub ?? null, registryOk,
       registryBound: (mine as { bound?: boolean } | undefined)?.bound ?? null,
-      markerSet: (await getSetting('encKeyBound')) === marker,
+      markerSet: await markerOk(), pq: pqState.pqKem, needsKem, kemConflict,
     });
   } catch {
-    if ((await getSetting('encKeyBound')) === marker) return;
+    if (await markerOk()) return;
+  }
+  if (kemConflict) {
+    // A different kem_pub is never published for one enc_pub (clients §8.2):
+    // our seed was lost — rotate the whole device key (bounded, archived).
+    e2elog('binding: our enc_pub carries another KEM key — rotating the device key', { deviceId });
+    if (!afterRotation && (await rotateDeviceKeys(wallet, 'kem_conflict', bytesToHex(kp.privateKey))) !== 'skipped') {
+      return ensureDeviceEncBindingFor(wallet, true);
+    }
+    return;
   }
   const backoffKey = RebindBackoff.key(wallet, deviceId, kp.publicKeyHex);
   if (registryOk) {
@@ -258,7 +542,7 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
       await scopedSetFor(wallet, REBIND_BACKOFF_BASE, b.toJson());
     }
   }
-  if (registryOk && (await getSetting('encKeyBound')) === marker) return;
+  if (registryOk && (await markerOk())) return;
   if (walletAddress() !== wallet) return;
 
   // 0.58.0 (D): RE-binding an own row the node serves `bound: false` is
@@ -268,7 +552,9 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
   // (wallet, device, enc_pub), 1 h after a 429. First-time binding (no row /
   // a different enc_pub) is not affected.
   let backoff: RebindBackoff | null = null;
-  if (ownRowUnbound) {
+  // A re-bind of a listed row (unbound, or bound without our KEM key): same
+  // node gate and backoff (10 DeviceEnc envelopes per wallet per hour).
+  if (ownRowUnbound || needsKem) {
     let reports = false;
     try {
       reports = nodeReportsBinding(await client.health());
@@ -301,6 +587,8 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
     deviceIdHex: deviceId,
     walletSign: sign,
     network: await client.getNetwork(),
+    // v2 claim (one signature, D5): binds the KEM key to this enc_pub + device.
+    kemPubHex: kem?.kemPubHex,
   });
   // Account re-check INSIDE the retry: a switch during a backoff sleep (or
   // while the wallet signed) must not publish this binding.
@@ -314,9 +602,19 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
       backoff.record(backoffKey, Date.now(), true);
       await scopedSetFor(wallet, REBIND_BACKOFF_BASE, backoff.toJson());
     }
+    if (nodeErrorCode(e) === ENC_KEY_REVOKED && !afterRotation && walletAddress() === wallet) {
+      // Our key was revoked: bind a NEW one — only when a second node confirms.
+      if (await revokeConfirmedByPeer(wallet, envelope)) {
+        if ((await rotateDeviceKeys(wallet, 'enc_key_revoked', bytesToHex(kp.privateKey))) !== 'skipped') {
+          return ensureDeviceEncBindingFor(wallet, true);
+        }
+      } else {
+        e2elog('binding: node says our enc key is revoked, no other node confirms — not rotating', { deviceId });
+      }
+    }
     throw e;
   }
-  e2elog('published binding', { deviceId, encPub: kp.publicKeyHex });
+  e2elog('published binding', { deviceId, encPub: kp.publicKeyHex, v2: !!kem });
   // Re-check once more before the DESTRUCTIVE step: revocation is not
   // reversible, and the publish above may itself have taken a while.
   if (walletAddress() !== wallet) return;
@@ -334,7 +632,14 @@ async function ensureDeviceEncBindingFor(wallet: string): Promise<void> {
  * the device when one was removed.
  */
 export async function wipeDeviceEncKey(): Promise<void> {
-  await SecureStore.deleteItemAsync(encPrivKey()).catch(() => {});
+  const addr = getWalletScope();
+  // mobile 0.62.0: the KEM seed and the archived rotated keys go WITH the enc key.
+  if (addr && isValidAddress(addr)) {
+    for (const k of e2eKeysFor(addr)) await SecureStore.deleteItemAsync(k).catch(() => {});
+  } else {
+    await SecureStore.deleteItemAsync(encPrivKey()).catch(() => {});
+  }
+  clearDeviceKemCache();
   await setSetting('encKeyBound', '');
   await setSetting('deviceId', '');
 }

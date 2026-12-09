@@ -5,6 +5,131 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.62.0] - 2026-12-09
+
+Post-quantum hardening, client side (protocol §2.4, §2.5, §8.1; clients §8.4,
+§8.5.1). Same rules as web 0.88.0 and desktop 1.88.0. Requires `@ogmara/sdk`
+0.74.0 and an L2 node that lists `pq_kem_v1` (0.156.0+) for hybrid wraps.
+
+### Added
+
+- **Hybrid post-quantum key wrapping (X-Wing: ML-KEM-768 + X25519).** Every
+  device gets a KEM seed (SecureStore `ogmara.e2e.kem_seed.<addr>`, created once,
+  single-flight) and binds its KEM public key to its encryption key (binding v2).
+  DM and channel keys are wrapped hybrid to every device whose KEM key verifies
+  as bound to exactly that row's device and encryption key; unwrapping dispatches
+  on `wrap_alg` and never falls back between algorithms.
+- **Post-quantum gate.** Decided for this app's CONFIGURED network (Debug →
+  Klever network), never for the network a node reports. While the gate is on,
+  a device without a usable KEM key gets no wrap ("needs an app update", shown in
+  the DM and channel headers with counts), and nothing is wrapped classic. A node
+  that disagrees on the activation time, can't store hybrid wraps, or doesn't
+  answer `/health` gets no wrap either, with its own message. The gate is OFF on
+  testnet and ON on mainnet from activation.
+- **Key backup v2 + recovery code** (Settings → Encryption & key backup). A random
+  vault root key opened by slots: the wallet's signature (the same signature as
+  the v1 backup, so no extra prompt) and an optional recovery code (9 groups,
+  shown once, 2 groups retyped to confirm; never on the clipboard, inputs don't
+  learn or suggest). v2 restores before v1 and publishes (and reads back) before
+  v1; it keeps publishing on its own while v1 is blocked. A first v2 backup is
+  created only for a brand-new wallet or after other nodes confirm none exists;
+  copies held by other nodes are adopted and merged. Its own notices: can't be
+  opened (restore with the recovery code, Retry, Replace), missing (Retry,
+  Replace), written by a newer app, and "your recovery code no longer works".
+  Replace needs two separate confirmations and first asks other nodes, adopting
+  their copy when one still exists. A one-time nudge offers a recovery code after
+  the first v1 → v2 migration.
+- **Device-key rotation** when the node confirms our encryption key was revoked,
+  or our KEM key binding conflicts (a lost seed). A second node on the configured
+  network that lists `pq_kem_v1` must refuse the same binding first; at most one
+  rotation per account per 24 h. Old keys go to an append-only archive (up to 16
+  per account) and are still tried for older messages.
+- **"Your recovery code no longer works"** is kept per account until dismissed
+  and shown once as an alert when it is detected (not only in Settings).
+- **Diagnostics:** Settings → E2E self-check now also shows the device's KEM
+  binding and the node's post-quantum state; the DM self-check reports `wrap_alg`
+  and the devices needing an update.
+- **First run:** on a device with no account at all, every "Connect wallet"
+  place (wallet, receive, staking, notifications, DMs, bookmarks, channel
+  composer, channel join, edit profile, compose, create channel, follow, react,
+  bookmark) now offers or opens account creation. With accounts on the device the
+  existing behaviour stays.
+
+### Changed
+
+- The API client and the live socket carry the configured network
+  (`expectedNetwork`) and refuse a node on another network. A network change in
+  Debug now asks for an app restart (the session's vault and key state belong to
+  the old network). **Mainnet users must set the network to mainnet** there:
+  mobile still defaults to testnet (this default flips at mainnet launch).
+- Encryption errors on DM send and edit now say what happened (the person's
+  devices need an update, the node refused a classic wrap, node/app mismatch,
+  node needs an update, node didn't answer) instead of a raw message.
+- A DM wraps to at most the 32 newest device rows per wallet a node lists
+  (nodes keep at most 10 active keys per wallet, so an honest node never hits
+  it); the rows are checked one at a time.
+- Channel cover passes skip devices without a usable KEM key without marking
+  them covered, so they are picked up once they update; one device's bad key no
+  longer stops the others.
+- Settings: the screen lifts its content above the keyboard (first text fields
+  on it).
+- **Dependencies:** `@noble/post-quantum` 0.7.1 and `tweetnacl` 1.0.3 added,
+  pinned exactly (runtime). Metro forces a single copy of both and of
+  `@noble/curves`; the production bundle has one copy of every `@noble/*`
+  package, `@msgpack/msgpack` and `tweetnacl`.
+
+### Fixed
+
+- **Wallet showed no tokens when loading failed.** A timeout, HTTP error or
+  malformed reply from the Klever API used to look like an empty wallet. The
+  load is now retried once and then shows "Couldn't load balances" with Retry
+  (wallet and staking screens); a refresh that fails keeps the last amounts and
+  says so. An address that has never been on chain still shows as empty.
+- **Creating or importing an account left you on the start tab** instead of
+  Accounts (the switch remounts the navigator under the old screen). You now land
+  back on Accounts.
+- **Accounts showed "Unnamed" for every row for ~2 s** when opened. Names are
+  read in parallel, the last known names show immediately, and a row says
+  "Unnamed" only once its read says so.
+- **App lock:**
+  - an iteration-count migration cut off between its two writes, or a corrupt
+    stored count, no longer locks the PIN out; the current count is also tried
+    and the stored count repaired;
+  - the lock screen re-reads the cooldown after an error part-way through
+    recording a failed attempt;
+  - a biometric error counts as a failed attempt instead of an unhandled
+    rejection.
+
+### Removed
+
+- The unlock side of PIN-at-rest vault encryption (`vaultUnlockWithPin`,
+  `completeDeferredV3`, and the vault re-encrypt in the PIN iteration
+  migration). The git history shows the only writer of that format,
+  `vaultEncryptWithPin`, never had a caller in any version, so no device holds
+  it; the re-encrypt would have stored the key under a key the unlock never
+  returned. Read-only detection stays.
+
+### Security
+
+- `minimatch` 11.0.8 → 11.0.12 via `npm audit fix` (GHSA-3924-r96c-gp9w, low:
+  a `__proto__` key bypassed the matcher cache's weighting; in Expo's fingerprint
+  tooling, **build-time only**, not shipped). `npm audit`: 0.
+
+### Known limitations
+
+- Older app versions (before 0.62.0) that try to wrap a key classic after the
+  activation are refused by the node (`key_wrap_pq_required`); their users must
+  update. What 0.61.0 does with that refusal (read from its code; not observable
+  live yet, the gate is off on testnet): a DM send shows the raw node error
+  (`API error (400): {"error":"key_wrap_pq_required"…}`, cut to 150 characters)
+  and sends nothing; a channel cover pass logs the target as rejected and counts
+  it as done for that epoch (no retry loop), so that member gets no key from
+  this device. Nothing crashes.
+- Replacing or removing an existing recovery code is not available yet.
+- The recovery code screen does not block screenshots (no app screen does).
+- Per-device "needs update" markers, activation-time DM key rotation and signed
+  DM `key_ts` follow in a later release (post-quantum plan Phase 6).
+
 ## [0.61.0] - 2026-12-03
 
 ### Changed

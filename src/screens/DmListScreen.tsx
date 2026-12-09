@@ -32,6 +32,7 @@ import type { DmStackParamList } from '../navigation/types';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import { formatDateTime } from '../lib/datetime';
+import NoAccountNotice from '../components/NoAccountNotice';
 
 type NavProp = NativeStackNavigationProp<DmStackParamList, 'DmList'>;
 
@@ -173,9 +174,7 @@ export default function DmListScreen() {
   if (!signer) {
     return (
       <View style={[styles.container, styles.empty, { backgroundColor: colors.bgPrimary }]}>
-        <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
-          {t('wallet_connect')}
-        </Text>
+        <NoAccountNotice />
       </View>
     );
   }

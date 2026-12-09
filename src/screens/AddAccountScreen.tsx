@@ -15,18 +15,29 @@ import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import SegmentedControl from '../components/SegmentedControl';
 import KeyboardAwareView from '../components/KeyboardAwareView';
+import { setPendingRoute, clearPendingRoute } from '../lib/pendingRoute';
+
+/** Where the user lands after adding an account: back on Accounts. */
+const ACCOUNTS_ROUTE = { screen: 'MoreTab', params: { screen: 'Accounts' } };
 
 export default function AddAccountScreen() {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const nav = useNavigation<any>();
-  const { addAccount, createAccount, refreshAccounts } = useConnection();
+  const { addAccount, createAccount, refreshAccounts, walletAddress } = useConnection();
   const [mode, setMode] = useState<'create' | 'import'>('create');
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const done = useCallback(() => {
+  /**
+   * After a successful add of `addr`. A switch to another account remounts the
+   * navigator (App.tsx), which opens the pending Accounts route itself; with
+   * no switch (`addr` was already active) this tree is live, so go back here.
+   */
+  const done = useCallback((addr: string, before: string | null) => {
     void refreshAccounts();
+    if (addr !== before) return;
+    clearPendingRoute();
     nav.goBack();
   }, [nav, refreshAccounts]);
 
@@ -35,14 +46,16 @@ export default function AddAccountScreen() {
     try {
       // ADDITIVE create — never `generateWallet`, which is the
       // single-wallet onboarding path and overwrites the existing account.
-      await createAccount();
-      done();
+      const before = walletAddress;
+      setPendingRoute(ACCOUNTS_ROUTE); // recorded BEFORE the switch remounts the tree
+      done(await createAccount(), before);
     } catch (e) {
+      clearPendingRoute();
       showAlert(t('accounts_add_failed'), e instanceof Error ? e.message.slice(0, 200) : '');
     } finally {
       setBusy(false);
     }
-  }, [createAccount, done, t]);
+  }, [createAccount, done, t, walletAddress]);
 
   const onImport = useCallback(async () => {
     const hex = key.trim().replace(/^0x/i, '');
@@ -52,10 +65,13 @@ export default function AddAccountScreen() {
     }
     setBusy(true);
     try {
-      await addAccount(hex);
+      const before = walletAddress;
+      setPendingRoute(ACCOUNTS_ROUTE); // recorded BEFORE the switch remounts the tree
+      const addr = await addAccount(hex);
       setKey('');
-      done();
+      done(addr, before);
     } catch (e) {
+      clearPendingRoute();
       const msg = e instanceof Error ? e.message : '';
       showAlert(
         t('accounts_add_failed'),
@@ -64,7 +80,7 @@ export default function AddAccountScreen() {
     } finally {
       setBusy(false);
     }
-  }, [key, addAccount, done, t]);
+  }, [key, addAccount, done, t, walletAddress]);
 
   return (
     <KeyboardAwareView style={{ flex: 1, backgroundColor: colors.bgPrimary }}>

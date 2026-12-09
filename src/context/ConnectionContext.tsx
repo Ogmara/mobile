@@ -10,7 +10,7 @@ import { AppState, type AppStateStatus } from 'react-native';
 import { OgmaraClient, WsSubscription, subscribe, buildDeviceClaim, type WsEvent } from '@ogmara/sdk';
 import type { WalletSigner } from '@ogmara/sdk';
 import { getSetting, setSetting } from '../lib/settings';
-import { bootstrapNodeSelection, rememberNetwork, recordKnownNode, getAvailableNodes } from '../lib/api';
+import { bootstrapNodeSelection, recordKnownNode, getAvailableNodes, newNodeClient } from '../lib/api';
 import {
   vaultInit,
   vaultStore,
@@ -35,6 +35,7 @@ import {
 import { markUnreadBaselinePending } from '../lib/unreadBaseline';
 import { setCryptoEnv, setCryptoClient, clearCryptoEnv } from '../lib/cryptoEnv';
 import { setContractAddress } from '../lib/kleverTx';
+import { getKleverNetwork } from '../lib/klever';
 import { ensureDeviceEncBinding, wipeDeviceEncKey } from '../lib/deviceEnc';
 // Side-effect import: registers the key-vault backup/restore listeners (P3) into the
 // dm/channel crypto caches at app start.
@@ -137,6 +138,8 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   const resolveDisplayNameRef = useRef<((addr: string, c?: OgmaraClient | null) => Promise<void>) | null>(null);
 
   const wsRef = useRef<WsSubscription | null>(null);
+  /** Bumped by every connect / close: a connect that resolves late never reopens a socket. */
+  const wsSeqRef = useRef(0);
   const eventHandlersRef = useRef<Set<(event: WsEvent) => void>>(new Set());
   const nodeUrlRef = useRef<string>('');
   const signerRef = useRef<WalletSigner | null>(null);
@@ -153,6 +156,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   useEffect(() => {
     initClient();
     return () => {
+      wsSeqRef.current++;
       wsRef.current?.close();
     };
   }, []);
@@ -163,6 +167,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       if (nextState === 'active') {
         connectWs(nodeUrlRef.current);
       } else if (nextState === 'background') {
+        wsSeqRef.current++; // a connect still reading the network must not reopen it
         wsRef.current?.close();
         wsRef.current = null;
       }
@@ -181,7 +186,6 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       setStatus('connected');
       // Persist the network the node reports so the next cold-boot SC discovery
       // targets the right on-chain registry.
-      await rememberNetwork((health as any).network).catch(() => {});
       debugLog('info', `Node connected, ${health.peers} peers`);
       connectWs(url);
 
@@ -257,7 +261,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       setNodeUrl(url);
       debugLog('info', `Connecting to node: ${url || '(none discovered)'}`);
 
-      let newClient = new OgmaraClient({ nodeUrl: url, timeout: 15000 });
+      let newClient = await newNodeClient(url);
       setClient(newClient);
 
       // Restore wallet if saved (non-blocking — wallet errors shouldn't prevent app start)
@@ -287,7 +291,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
           url = res.chosen;
           nodeUrlRef.current = url;
           setNodeUrl(url);
-          newClient = new OgmaraClient({ nodeUrl: url, timeout: 15000 });
+          newClient = await newNodeClient(url);
           if (signerRef.current) newClient.withSigner(signerRef.current);
           setClient(newClient);
           setCryptoClient(newClient);
@@ -305,10 +309,21 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   }
 
   function connectWs(nodeUrl: string) {
+    // The socket refuses a node on another network than the configured one
+    // (0.62.0). Reading it is async: only the latest call opens a socket.
+    const seq = ++wsSeqRef.current;
+    void getKleverNetwork().then((expectedNetwork) => {
+      if (seq !== wsSeqRef.current) return;
+      openWs(nodeUrl, expectedNetwork);
+    });
+  }
+
+  function openWs(nodeUrl: string, expectedNetwork: string) {
     try {
       wsRef.current?.close();
       wsRef.current = subscribe({
         nodeUrl,
+        expectedNetwork,
         signer: signerRef.current ?? undefined,
         autoReconnect: true,
         reconnectDelay: 1000,
@@ -373,7 +388,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     await recordKnownNode(url).catch(() => {}); // picker memory
     if (pin) await setSetting('nodePinned', '1'); // explicit choice — don't auto-override
 
-    const newClient = new OgmaraClient({ nodeUrl: url, timeout: 15000 });
+    const newClient = await newNodeClient(url);
     if (signerRef.current) newClient.withSigner(signerRef.current);
     setClient(newClient);
     // Point the crypto libs at the freshly-created (signer-bound) client.
@@ -389,7 +404,6 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       healthConfirmedRef.current = true;
       setStatus('connected');
       // Persist the network for the next cold-boot SC discovery.
-      await rememberNetwork((health as any).network).catch(() => {});
       connectWs(url);
     } catch {
       healthConfirmedRef.current = false;
@@ -502,6 +516,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     // Close the socket first. `setWalletAddress` remounts the whole tree, so a
     // socket left open would deliver the PREVIOUS account's frames into the
     // new account's freshly mounted screens.
+    wsSeqRef.current++;
     wsRef.current?.close();
     wsRef.current = null;
     clearCryptoEnv();

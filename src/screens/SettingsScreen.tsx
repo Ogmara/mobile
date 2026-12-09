@@ -63,6 +63,14 @@ import { showAlert } from '../components/AlertHost';
  *  a stale install impossible to spot from inside the app. */
 const APP_VERSION: string = Constants.expoConfig?.version ?? 'unknown';
 
+/** Self-check line: how the recently unwrapped channel keys were wrapped (0 = classic, 1 = hybrid). */
+function algLine(algs: unknown): string {
+  if (!algs || typeof algs !== 'object') return '';
+  const v = Object.values(algs as Record<string, number>);
+  if (v.length === 0) return '';
+  return `channel keys: ${v.filter((a) => a === 1).length} hybrid, ${v.filter((a) => a !== 1).length} classic`;
+}
+
 
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -812,7 +820,7 @@ export default function SettingsScreen() {
                     : String(pq ?? '');
                   showAlert(t('e2e_self_check'), report.error
                     ? String(report.error)
-                    : [report.bindingVerdict, report.kemVerdict, pqLine].filter(Boolean).map(String).join('\n'));
+                    : [report.bindingVerdict, report.kemVerdict, pqLine, algLine(report.channelWrapAlgs)].filter(Boolean).map(String).join('\n'));
                 } catch (e) {
                   showAlert(t('error_generic'), e instanceof Error ? e.message : '');
                 }

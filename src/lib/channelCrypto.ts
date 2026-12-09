@@ -37,7 +37,6 @@ import {
   keyCommitmentFromHex,
   keyCommitmentsEqual,
   verifyChannelKeyWrap,
-  makeOwnWrapFetcher,
   encPublicKeyHex,
   filterVerifiedMembers,
   verifyEncKeyBinding,
@@ -62,6 +61,7 @@ import { decode } from '@msgpack/msgpack';
 import { getSigner, getCryptoClient, walletAddress, e2eAvailable } from './cryptoEnv';
 import { getKleverNetwork } from './klever';
 import { rowKemPub, wrapGate, type WrapGate } from './pqNode';
+import { clearChannelWrapAlgs, noteChannelWrapAlg } from './wrapAlgDiag';
 import { KEY_WRAP_PQ_REQUIRED, PqNodeMismatchError, PqNodeNeedsUpdateError } from './pqPolicy';
 import { e2elog, withRetry } from './e2eDebug';
 import {
@@ -359,6 +359,7 @@ export function clearChannelKeyCache(): void {
   fetchingChannelKey.clear();
   resetVerifyState();
   needsUpdate.clear();
+  clearChannelWrapAlgs();
   for (const l of needsUpdateListeners) {
     try { l(); } catch { /* never break the reset */ }
   }
@@ -864,6 +865,7 @@ async function fetchChannelKeyUncached(
       return undecided ? 'missing' : 'corrupt';
     }
     const w = v.wrap;
+    noteChannelWrapAlg(scopeHex, w.epoch, env.wrap_alg);
     const wrapOpts = ownSlotWrapOpts(w.wallet, startWallet, nodeH);
     const ownSlot = wrapOpts.ownSlot;
     // After a restart nothing is final: re-verify the latest OWN epoch first,
@@ -908,6 +910,7 @@ async function fetchChannelKeyUncached(
     // A commitment-less key never replaces (or shadows) a key we hold; the
     // keyring refuses a commitment-less duplicate at an occupied epoch and
     // node-served keys beyond its caps — `refused` is respected (no fallback).
+    noteChannelWrapAlg(scopeHex, ep, env.wrap_alg);
     const r = keyStore.putLegacy(scopeHex, ep, key, startGen, nodeH);
     onCached(channelId, ep, r);
     if (r === 'dropped' || r === 'refused') {
@@ -1084,14 +1087,24 @@ async function makeEpochIo(
   const self = acct.account!;
   // Our own wrap is hybrid when the node takes hybrid wraps and this device has a KEM key.
   const selfKemPub = gate.hybrid && ctx.kemSeed ? xwingKeygen(ctx.kemSeed) : undefined;
-  const ownWrap = makeOwnWrapFetcher(
-    { getKeyEnvelope: (s, d, a, e, o) => guarded(acct.stillValid, () => client.getKeyEnvelope(s, d, a, e, o))() },
-    {
-      self, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv, kemSeed: ctx.kemSeed ?? undefined,
-      isVerifiedMember: async (w) => (await isVerifiedMemberFor(client, self, acct.stillValid, channelId, w)) === true,
-    },
-    (reason) => e2elog('epoch: own wrap rejected', { channelId, reason }),
-  );
+  // The SDK's makeOwnWrapFetcher, composed here so our own wrap from before a
+  // device-key rotation still verifies (retired-key fallback, 0.62.1).
+  const ownWrapCtx = {
+    self, deviceId: ctx.deviceId, network, channelId, encPriv: ctx.encPriv, kemSeed: ctx.kemSeed ?? undefined,
+    isVerifiedMember: async (w: string) => (await isVerifiedMemberFor(client, self, acct.stillValid, channelId, w)) === true,
+  };
+  const ownScopeHex = toHex(computeChannelScope(channelId));
+  const ownWrap = async (epoch: number) => {
+    const resp = await guarded(acct.stillValid, () => client.getKeyEnvelope(ownScopeHex, ctx.deviceId, '', epoch, { proof: true }))();
+    if (!resp.envelope) return null;
+    const v = await verifyChannelKeyWrapAnyKey(resp.envelope, { ...ownWrapCtx, epoch });
+    if (!v.ok) {
+      e2elog('epoch: own wrap rejected', { channelId, reason: v.reason });
+      return null;
+    }
+    noteChannelWrapAlg(ownScopeHex, epoch, resp.envelope.wrap_alg);
+    return v.wrap;
+  };
   return {
     channelId,
     self: {

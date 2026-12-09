@@ -19,10 +19,18 @@ const API_URLS: Record<KleverNetwork, string> = {
   mainnet: 'https://api.mainnet.klever.org',
 };
 
+/** The saved network, or null when the storage read FAILED (not the same as "never set"). */
+async function readSavedNetwork(): Promise<KleverNetwork | null> {
+  try {
+    return (await AsyncStorage.getItem(NETWORK_KEY)) === 'mainnet' ? 'mainnet' : 'testnet';
+  } catch {
+    return null;
+  }
+}
+
 /** The saved Klever network (what the next app start will use). */
 export async function getSavedKleverNetwork(): Promise<KleverNetwork> {
-  const saved = await AsyncStorage.getItem(NETWORK_KEY).catch(() => null);
-  return saved === 'mainnet' ? 'mainnet' : 'testnet';
+  return (await readSavedNetwork()) ?? 'testnet';
 }
 
 /**
@@ -33,10 +41,22 @@ export async function getSavedKleverNetwork(): Promise<KleverNetwork> {
  */
 let sessionNetwork: Promise<KleverNetwork> | null = null;
 
-/** Get the Klever network this session runs on. */
+/**
+ * Get the Klever network this session runs on. Only a SUCCESSFUL read is
+ * fixed for the session; a failed one answers testnet for that call and is
+ * retried on the next (0.62.1).
+ */
 export function getKleverNetwork(): Promise<KleverNetwork> {
-  if (!sessionNetwork) sessionNetwork = getSavedKleverNetwork();
-  return sessionNetwork;
+  if (sessionNetwork) return sessionNetwork;
+  const p = readSavedNetwork().then((n) => {
+    if (n === null) {
+      if (sessionNetwork === p) sessionNetwork = null;
+      return 'testnet' as const;
+    }
+    return n;
+  });
+  sessionNetwork = p;
+  return p;
 }
 
 /** Save the Klever network (testnet or mainnet); it applies on the next app start. */

@@ -34,6 +34,7 @@ import {
 import { e2elog, withRetry } from './e2eDebug';
 import { getKleverNetwork } from './klever';
 import { clearPqCaches, nodePqState, rowKemPub, wrapGate } from './pqNode';
+import { channelWrapAlgs } from './wrapAlgDiag';
 import { KEY_WRAP_PQ_REQUIRED, nodeErrorCode } from './pqPolicy';
 
 /** Signer-bound client or throw — mirrors desktop's always-present getClient(). */
@@ -927,5 +928,7 @@ export async function e2eSelfCheck(peer?: string): Promise<Record<string, unknow
     report.peerKey = verdict(peerFetch) + alg(peerFetch, peer);
     report.devicesNeedingUpdate = dmDevicesNeedingUpdate(peer);
   }
+  // Channel keys unwrapped recently: 0 = classic, 1 = X-Wing hybrid (prefixes only).
+  report.channelWrapAlgs = channelWrapAlgs();
   return report;
 }

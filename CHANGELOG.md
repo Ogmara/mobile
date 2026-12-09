@@ -5,6 +5,29 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.62.1] - 2026-12-09
+
+Follow-up to 0.62.0 (cross-client patch with web 0.88.1 / desktop 1.88.1).
+
+### Fixed
+
+- **Key backup v2 "Replace" minted even when the check of the other nodes
+  itself failed**; it now fails instead and replaces nothing (peers that do not
+  answer still count as having no copy, as before).
+- This device's own channel-key wraps from before a device-key rotation now
+  also verify in the epoch flow (retired-key fallback; reads were already
+  covered in 0.62.0).
+- A failed read of the saved network no longer fixes "testnet" for the whole
+  session; only a successful read is kept.
+- "N devices need an update" notices use the singular for one device.
+
+### Added
+
+- Settings → E2E self-check shows how many recently unwrapped channel keys were
+  wrapped hybrid vs classic.
+
+versionCode 89.
+
 ## [0.62.0] - 2026-12-09
 
 Post-quantum hardening, client side (protocol §2.4, §2.5, §8.1; clients §8.4,

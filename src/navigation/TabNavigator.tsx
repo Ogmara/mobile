@@ -70,9 +70,15 @@ function NewsTab() {
   return (
     <NewsStack.Navigator screenOptions={{ headerShown: false }}>
       <NewsStack.Screen name="NewsFeed" component={NewsFeedScreen} />
-      <NewsStack.Screen name="NewsDetail" component={NewsDetailScreen} options={{ headerShown: true, title: '' }} />
+      {/* getId on NewsDetail / ComposePost / ChannelAdmin (mobile 0.63.0): a
+          cross-tab navigate (navigateAnywhere) whose target stack's TOP is the
+          same screen would otherwise reuse that instance with new params, and
+          these screens seed state from params once — an edit form for post B
+          showing post A's text overwrote B on save. One instance per post /
+          per edited post / per channel instead. */}
+      <NewsStack.Screen name="NewsDetail" component={NewsDetailScreen} options={{ headerShown: true, title: '' }} getId={({ params }) => (params as { msgId: string }).msgId} />
       <NewsStack.Screen name="Topics" component={TopicsScreen} options={{ headerShown: true, title: '' }} />
-      <NewsStack.Screen name="ComposePost" component={ComposePostScreen} />
+      <NewsStack.Screen name="ComposePost" component={ComposePostScreen} getId={({ params }) => (params as { editMsgId?: string } | undefined)?.editMsgId ?? 'new'} />
       <NewsStack.Screen name="UserProfile" component={UserProfileScreen} options={{ headerShown: true, title: 'Profile' }} />
       <NewsStack.Screen name="FollowList" component={FollowListScreen} options={{ headerShown: true, title: '' }} />
     </NewsStack.Navigator>
@@ -85,7 +91,7 @@ function ChatTab() {
       <ChatStack.Screen name="ChannelList" component={ChatScreen} />
       <ChatStack.Screen name="CreateChannel" component={CreateChannelScreen} />
       <ChatStack.Screen name="ChannelMessages" component={ChannelMessagesScreen} />
-      <ChatStack.Screen name="ChannelAdmin" component={ChannelAdminScreen} />
+      <ChatStack.Screen name="ChannelAdmin" component={ChannelAdminScreen} getId={({ params }) => String((params as { channelId: number }).channelId)} />
       <ChatStack.Screen name="ChannelJoin" component={ChannelJoinScreen} />
       <ChatStack.Screen name="UserProfile" component={UserProfileScreen} options={{ headerShown: true, title: 'Profile' }} />
       <ChatStack.Screen name="FollowList" component={FollowListScreen} options={{ headerShown: true, title: '' }} />
@@ -123,7 +129,10 @@ function SearchTab() {
       <SearchStack.Screen name="SearchHome" component={SearchScreen} />
       <SearchStack.Screen name="ChannelMessages" component={ChannelMessagesScreen} />
       <SearchStack.Screen name="ChannelJoin" component={ChannelJoinScreen} />
-      <SearchStack.Screen name="NewsDetail" component={NewsDetailScreen} options={{ headerShown: true, title: '' }} />
+      <SearchStack.Screen name="NewsDetail" component={NewsDetailScreen} options={{ headerShown: true, title: '' }} getId={({ params }) => (params as { msgId: string }).msgId} />
+      {/* ChannelAdmin lives next to ChannelMessages here too, so its Leave /
+          Delete popToTop() unmounts the Search tab's copy of the channel. */}
+      <SearchStack.Screen name="ChannelAdmin" component={ChannelAdminScreen} getId={({ params }) => String((params as { channelId: number }).channelId)} />
       <SearchStack.Screen name="UserProfile" component={UserProfileScreen} options={{ headerShown: true, title: 'Profile' }} />
       <SearchStack.Screen name="FollowList" component={FollowListScreen} options={{ headerShown: true, title: '' }} />
     </SearchStack.Navigator>

@@ -44,6 +44,7 @@ import MessageBubble, { CHAT_REACTIONS, type ReplyContext } from '../components/
 import InfoModal from '../components/InfoModal';
 import type { Envelope, MediaDescriptor } from '@ogmara/sdk';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useIsFocused } from '@react-navigation/native';
 import type { DmStackParamList } from '../navigation/types';
 
 type Props = NativeStackScreenProps<DmStackParamList, 'DmConversation'>;
@@ -51,6 +52,18 @@ type Props = NativeStackScreenProps<DmStackParamList, 'DmConversation'>;
 const EDIT_WINDOW_MS = 30 * 60 * 1000;
 const GROUP_WINDOW_MS = 2 * 60 * 1000;
 const MAX_LOCAL_MESSAGES = 200;
+/** Re-fetch interval of the open conversation (same as web's 8 s poll). */
+const DM_POLL_MS = 8000;
+/** An optimistic send matches its server copy by author + this timestamp window. */
+const OPTIMISTIC_MATCH_MS = 10000;
+/** A poll fetch running longer than this (the SDK's 30 s timeout) no longer blocks the next. */
+const FETCH_STALE_MS = 30000;
+
+/** Whether `fresh` already holds the server copy of optimistic send `m`. */
+function hasServerCopy(fresh: ExtendedEnvelope[], m: ExtendedEnvelope): boolean {
+  const t = new Date(m.timestamp).getTime();
+  return fresh.some((f) => f.author === m.author && Math.abs(new Date(f.timestamp).getTime() - t) < OPTIMISTIC_MATCH_MS);
+}
 /**
  * The SDK's default page size for `getDmMessages` (no limit override is
  * passed below). Passed to `mergeMessages` as `requestedLimit` — see
@@ -159,13 +172,18 @@ export default function DmConversationScreen({ route, navigation }: Props) {
   // refs for the full reasoning.
   const currentConvRef = useRef<{ peerAddress: string; nodeUrl: string }>({ peerAddress: '', nodeUrl: '' });
   const revokedRef = useRef(false);
+  /** Fingerprint of the last applied fetch (skips unchanged poll results). */
+  const lastFetchRef = useRef('');
+  /** When the running fetch started (0 = none) — a poll tick skips while one
+   *  runs, else on a slow node every result is superseded before it lands. */
+  const fetchStartedRef = useRef(0);
 
   // Tagged with `peerAddress` AND `nodeUrl` at fetch time — see
   // ChannelMessagesScreen's identical fetcher for why (`useApi` has no
   // built-in staleness guard against an out-of-order resolution, and
   // `nodeUrl` specifically guards against `maybeOptimizeNode()`'s automatic
   // background node switch resolving a stale fetch after the switch).
-  const { data } = useApi(
+  const { data, refetch } = useApi(
     async () => {
       if (!client || !signer) return { peerAddress, nodeUrl, messages: [], has_more: false };
       try {
@@ -187,7 +205,10 @@ export default function DmConversationScreen({ route, navigation }: Props) {
             setCachedMessages([]);
           }
         }
-        return { peerAddress, nodeUrl, messages: [], has_more: false };
+        if (isAccessRevokedError(e)) return { peerAddress, nodeUrl, messages: [], has_more: false };
+        // Any other failure (offline, timeout): keep what is shown — a poll
+        // must not blank the conversation and rewrite the cache every 8 s.
+        return { peerAddress, nodeUrl, messages: [], has_more: false, failed: true };
       }
     },
     [peerAddress, client, signer, nodeUrl],
@@ -197,9 +218,20 @@ export default function DmConversationScreen({ route, navigation }: Props) {
   // a result tagged for the CURRENT peer AND node arrives. Never refreshed
   // via an `after` cursor — see `messageCache.ts`'s doc comment.
   useEffect(() => {
+    if (data) fetchStartedRef.current = 0;
+    if (data && 'failed' in data && data.failed) return;
     if (data && data.peerAddress === peerAddress && data.nodeUrl === nodeUrl && data.messages) {
       const fresh = data.messages as ExtendedEnvelope[];
-      setMessages(fresh);
+      // An unchanged poll result must not re-render or rewrite the cache.
+      const fingerprint = `${peerAddress}|${nodeUrl}|` + fresh
+        .map((m) => `${msgIdToHex(m.msg_id)}:${m.last_edited_at ?? ''}:${m.deleted ? 1 : 0}:${JSON.stringify(m.reactions ?? null)}`)
+        .join(',');
+      if (fingerprint === lastFetchRef.current) return;
+      lastFetchRef.current = fingerprint;
+      // Keep optimistic sends the server page does not hold yet — the poll
+      // below re-runs this, and a plain replace would drop them until the
+      // next poll.
+      setMessages((prev) => [...prev.filter((m) => m._optimistic && !hasServerCopy(fresh, m)), ...fresh]);
       setCachedMessages((prev) => mergeMessages(prev, fresh, DM_REQUESTED_LIMIT) as ExtendedEnvelope[]);
     }
   }, [data, peerAddress, nodeUrl]);
@@ -216,6 +248,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
   useEffect(() => {
     currentConvRef.current = { peerAddress, nodeUrl };
     revokedRef.current = false;
+    lastFetchRef.current = '';
     setMessages([]);
     setCachedMessages([]);
     let cancelled = false;
@@ -224,6 +257,26 @@ export default function DmConversationScreen({ route, navigation }: Props) {
     });
     return () => { cancelled = true; };
   }, [peerAddress, nodeUrl]);
+
+  // Poll the open conversation while it is focused and the app is in the
+  // foreground (mobile 0.63.0). Nodes before 0.157.1 never pushed a DM sent
+  // through POST /api/v1/dm to WS clients on the same node, so a reply only
+  // showed after reopening the screen; the poll also covers a dropped socket.
+  const isFocused = useIsFocused();
+  const refetchNow = useCallback(() => {
+    fetchStartedRef.current = Date.now();
+    refetch();
+  }, [refetch]);
+  useEffect(() => {
+    if (!isFocused || !client || !signer) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState !== 'active' || revokedRef.current) return;
+      // One poll at a time; a fetch older than the SDK timeout counts as gone.
+      if (fetchStartedRef.current && Date.now() - fetchStartedRef.current < FETCH_STALE_MS) return;
+      refetchNow();
+    }, DM_POLL_MS);
+    return () => clearInterval(timer);
+  }, [isFocused, client, signer, refetchNow]);
 
   // Mark DM read on enter
   useEffect(() => {
@@ -238,49 +291,22 @@ export default function DmConversationScreen({ route, navigation }: Props) {
       if (event.type === 'dm' && event.envelope) {
         const env = normalizeEnvelope(event.envelope) as ExtendedEnvelope;
 
-        // Only process messages from/to this peer
+        // Only process messages from/to this peer. The node echoes my own DMs
+        // (from any of my devices) to every socket of my wallet, so an own one
+        // belongs here only when it was sent TO this peer — otherwise a DM to
+        // someone else would show up in whichever conversation is open.
         if (env.author !== peerAddress && env.author !== myAddress) return;
+        if (env.author === myAddress && decodePayload(env.payload)?.recipient !== peerAddress) return;
 
         const msgType = (env as any).msg_type;
-        // Handle DM edit
-        if (msgType === 'DirectMessageEdit' || msgType === 6) {
-          const targetId = (env as any).target_msg_id || env.msg_id;
-          if (targetId) {
-            setMessages((prev) => prev.map((m) => {
-              if (msgIdToHex(m.msg_id) === msgIdToHex(targetId)) {
-                return { ...m, payload: env.payload, edited: true, last_edited_at: env.timestamp as number };
-              }
-              return m;
-            }));
-          }
-          return;
-        }
-        // Handle DM delete
-        if (msgType === 'DirectMessageDelete' || msgType === 7) {
-          const targetId = (env as any).target_msg_id || env.msg_id;
-          if (targetId) {
-            setMessages((prev) => prev.map((m) => {
-              if (msgIdToHex(m.msg_id) === msgIdToHex(targetId)) {
-                return { ...m, deleted: true };
-              }
-              return m;
-            }));
-          }
-          return;
-        }
-        // Handle DM reaction
-        if (msgType === 'DirectMessageReaction' || msgType === 8) {
-          const targetId = (env as any).target_msg_id || env.msg_id;
-          const reactionDecoded = decodePayload(env.payload);
-          const emoji = (reactionDecoded as any)?.emoji || (env as any).emoji;
-          if (targetId && emoji) {
-            setMessages((prev) => prev.map((m) => {
-              if (msgIdToHex(m.msg_id) !== msgIdToHex(targetId)) return m;
-              const reactions = { ...(m.reactions || {}) };
-              reactions[emoji] = (reactions[emoji] || 0) + 1;
-              return { ...m, reactions };
-            }));
-          }
+        // An edit, delete or reaction changes an EXISTING message: pull the
+        // server-projected conversation instead of patching it in place (as
+        // web does). An edit's live payload is the encrypted edit envelope
+        // (`content: ''` + `enc_content`), which rendered as an empty bubble.
+        if (msgType === 'DirectMessageEdit' || msgType === 6
+          || msgType === 'DirectMessageDelete' || msgType === 7
+          || msgType === 'DirectMessageReaction' || msgType === 8) {
+          refetchNow();
           return;
         }
 
@@ -306,7 +332,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
       }
     });
     return unsub;
-  }, [onWsEvent, peerAddress, myAddress, client, signer]);
+  }, [onWsEvent, peerAddress, myAddress, client, signer, refetchNow]);
 
   // Union of the live layer (`messages` — fetched + optimistic + WS-applied)
   // and the cache layer (`cachedMessages`) — see ChannelMessagesScreen's
@@ -483,11 +509,19 @@ export default function DmConversationScreen({ route, navigation }: Props) {
       try {
         const env = await buildEncryptedDmEditEnvelope(peerAddress, editingMsg.msgId, text);
         await client.sendDm(peerAddress, env);
+        // The local patch holds PLAINTEXT, so seed its display directly — the
+        // decrypt pass would read the string as ciphertext ("can't decrypt").
+        const editedAt = Date.now();
+        setDecoded((prev) => new Map(prev).set(dmCacheId({ msg_id: editingMsg.msgId, last_edited_at: editedAt }), { kind: 'plain', text }));
         setMessages((prev) => prev.map((m) =>
           msgIdToHex(m.msg_id) === editingMsg.msgId
-            ? { ...m, payload: text, edited: true, last_edited_at: Date.now() }
+            ? { ...m, payload: text, edited: true, last_edited_at: editedAt }
             : m,
         ));
+        // Local state now differs from the last fetch: let the next one
+        // re-apply even if the server page is unchanged (its live echo may
+        // already have been fetched before this patch landed).
+        lastFetchRef.current = '';
         setEditingMsg(null);
         setInput('');
       } catch (e) {
@@ -593,6 +627,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
           ? { ...m, deleted: true }
           : m,
       ));
+      lastFetchRef.current = ''; // local patch: the next fetch re-applies the server copy
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : '';
       debugLog('warn', `DM delete failed: ${errMsg}`);
@@ -613,6 +648,9 @@ export default function DmConversationScreen({ route, navigation }: Props) {
         reactions[emoji] = (reactions[emoji] || 0) + 1;
         return { ...m, reactions };
       }));
+      // A guessed +1 (a repeated emoji toggles off on the node): the next
+      // fetch must replace it even when the server page is unchanged.
+      lastFetchRef.current = '';
     } catch (e) {
       debugLog('warn', `DM react failed: ${e instanceof Error ? e.message : ''}`);
     }

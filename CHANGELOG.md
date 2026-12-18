@@ -5,6 +5,99 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.0] - 2026-12-16
+
+### Added
+
+- **Post-quantum activation rotation** (protocol §8.1.6, clients §8.4 5b; plan
+  Phase 6). Only where the configured network's activation is set and has
+  passed — testnet from 2027-01-08T00:00:00Z; never on mainnet (active from 0):
+  - **Private channels** (private-range id or a pinned creator): a channel whose
+    trusted key was established before the activation (or has no `key_ts`)
+    moves to `epoch + 1` before the next send or cover. A send rotates at once
+    (the user sees "re-keying…"); opening the channel or a background cover
+    pass waits the spec's per-(channel, wallet) stagger (up to 10 min), then
+    re-checks whether another member already rotated. A pre-activation key is
+    never sent under and never covered (the post-quantum floor, re-checked on
+    every send and pass). Public / ReadPublic channels are not forced.
+  - **DMs**: your own sending key is not used once its `key_ts` predates the
+    activation; the next send opens a fresh epoch above everything either side
+    has. Several of your devices may each open one fresh epoch, all readable.
+    Never staggered.
+
+### Changed
+
+- Requires sdk-js 0.75.0 (testnet activation value). **A testnet node must run
+  l2-node 0.157.0+**: an older node does not report the value and is refused
+  for key wrapping ("node/client mismatch").
+
+### Fixed
+
+- **Buttons that opened a screen in another tab did nothing.** "Send message" on a
+  profile opened outside the DMs tab, a post on a profile outside News/Search, the own
+  profile's Settings, a bookmarked post, a mention/reply/DM in Notifications, channel
+  Admin from Search and editing a post from Search all navigated to a screen the
+  current tab's stack does not have; React Navigation dropped the action (silently in
+  release builds; the profile button since 0.10.0). They now go through
+  `navigateAnywhere` (`src/lib/crossTabNav.ts`), which opens the screen in the tab
+  that owns it. `crossTabNav.test.ts` scans every screen against the tab stacks so a
+  new flat cross-tab navigate fails the tests. Tapping a DM push notification had
+  the same bug outside the DMs tab and now opens through it. `NewsDetail`,
+  `ComposePost` and `ChannelAdmin` got a per-post / per-channel `getId`, so a
+  cross-tab open never reuses an instance seeded with another post's or channel's
+  state (an edit form for one post could otherwise save another post's text), and
+  `ChannelAdmin` is also registered in the Search stack next to its channel.
+- **An open DM conversation never showed new messages.** The node never pushed a
+  DM sent through `POST /api/v1/dm` to sockets on the same node (fixed in
+  l2-node 0.157.1), and mobile — unlike web — had no poll. The open conversation
+  now re-fetches every 8 s while focused and in the foreground, keeping optimistic
+  sends the server page does not hold yet and skipping unchanged results.
+- **A DM I sent to someone else could appear in the open conversation.** The live
+  handler accepted every own-authored DM; it now requires the DM's recipient to
+  be the open peer (the node echoes own DMs from every device of the wallet).
+- **Back after posting showed the submitted form again.** Saving a post now uses
+  `popTo('NewsFeed')` instead of `navigate`, which in React Navigation 7 pushed a
+  second feed over the form (Back → the form → a second post).
+- **A DM could be sent under a key the node supplied.** Own DM keys served by
+  the node are not signature-checked yet, so a malicious node could plant one —
+  via a key fetched to show your own messages, or by replacing a restored key's
+  bytes — and the next send used it. Now only a key this device created, or the
+  first key it picked up while it had none, is used for sending; keys fetched to
+  decrypt and keys restored from the backup are used to decrypt only, and a
+  fetch never replaces a sending key. A node answer for another epoch than the
+  one asked for is refused. (The first pick-up, also after a restart, and the
+  check right after creating a key still trust the node until own keys are
+  signature-checked.)
+- After an app restart, a contact's newly added device receives your current
+  DM key with your next message (before, an incoming message could wrap a key
+  fetched from the node to it).
+- A DM epoch is never created over a key this device already holds (e.g. one a
+  backup restore brought in meanwhile), and DM epochs above 2^32 are refused, so
+  a hostile node can no longer make a conversation silently undecryptable.
+- A DM key creation still running from before a sign-out and back no longer
+  clears the in-progress marker of a newer one (which could start a second key
+  at the same epoch and leave some of the contact's devices unable to read).
+- **A DM re-key could reuse an epoch one of your devices already holds**, which
+  could make your messages unreadable for the other side, or send under an old
+  key again. When your device list or any of your own devices' key slots could
+  not be read, that read counted as "no key" (and this device's own slot counted
+  as empty when its key did not unwrap). Now every own slot is read (with
+  retries) and its epoch counts whether or not it unwraps here; a failed read
+  makes the send fail instead (retry it). The new epoch is also above the
+  epochs this device knows locally and, on l2-node 0.157.0+, above the highest
+  epoch any of your devices ever used (also revoked or replaced ones the device
+  list no longer shows). Matters more from the activation, when every
+  pre-activation DM key re-keys.
+- A test that builds a classic wrap no longer depends on the testnet gate (it
+  would have failed after the activation).
+
+### Security
+
+- Dependencies (build tooling only, nothing shipped): semver 6.3.2 / 7.8.6
+  (GHSA-rfgr-cjwv-66j6, ReDoS), via `npm audit fix` (patch bumps only).
+
+versionCode 90.
+
 ## [0.62.1] - 2026-12-09
 
 Follow-up to 0.62.0 (cross-client patch with web 0.88.1 / desktop 1.88.1).

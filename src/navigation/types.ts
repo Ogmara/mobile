@@ -44,6 +44,7 @@ export type DmStackParamList = {
 
 export type SearchStackParamList = {
   SearchHome: undefined;
+  ChannelAdmin: { channelId: number; channelName: string };
   UserProfile: { address: string };
   /** `msgId` (64-hex, from a permalink / mention push) opens the jump to
    *  that message (spec 06 §6.5). Declared identically in the Search stack.

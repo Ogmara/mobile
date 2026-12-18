@@ -176,11 +176,18 @@ export function parseNotificationData(
     return channelInvitePushRoute(data);
   }
 
+  // Nested route (mobile 0.63.0): the container hands a flat navigate only to
+  // the focused tab, so a flat `DmConversation` did nothing unless the DMs tab
+  // was already open.
   if (type === 'dm') {
     return {
-      screen: 'DmConversation',
+      screen: 'DmTab',
       params: {
-        address: data.sender as string,
+        screen: 'DmConversation',
+        initial: false,
+        params: {
+          address: data.sender as string,
+        },
       },
     };
   }

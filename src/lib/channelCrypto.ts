@@ -27,6 +27,9 @@
  */
 import {
   computeChannelScope,
+  keyPredatesPqActivation,
+  pqRequiredAt,
+  pqRotationStaggerMs,
   KeyScopeKind,
   xwingKeygen,
   randomConvKey,
@@ -354,6 +357,8 @@ const earlyKeys = new Map<number, { key: Uint8Array; epoch: number }>();
 
 export function clearChannelKeyCache(): void {
   keyStore.clear();
+  for (const t of pqRotationTimers.values()) clearTimeout(t);
+  pqRotationTimers.clear();
   wrappedToDevices.clear();
   lastCoverMs.clear();
   fetchingChannelKey.clear();
@@ -1435,6 +1440,12 @@ export async function coverChannelMembers(channelId: number, isPrivate: boolean 
       e2elog('channel cover: held key not author-verified (own wrap did not re-verify) — not covering', { channelId, epoch: entry.epoch });
       return;
     }
+    // Post-quantum activation rotation, opened / background trigger: staggered,
+    // re-checked after the wait; a pre-activation key is not covered meanwhile.
+    if (predatesPqActivation(rot, await getKleverNetwork(), pair.keyTs)) {
+      schedulePqRotation(acct, channelId, scope);
+      return;
+    }
     const key = entry.key;
     const epoch = entry.epoch;
     const signer = ctx.signer!;
@@ -1530,6 +1541,51 @@ export async function coverChannelMembers(channelId: number, isPrivate: boolean 
  * the NODE as well as the cache, so a partially covered member never rotates
  * from a stale epoch. Runs in the background; the screen shows "re-keying…".
  */
+/**
+ * Whether a key with `keyTs` must be rotated away from because it was
+ * established before the post-quantum activation (protocol §8.1.6): only on a
+ * channel that rotates (`rot`: private-range id or creator pin — public /
+ * ReadPublic channels are never forced), only once the activation has passed
+ * on the CONFIGURED network; no `key_ts` (legacy) counts as pre-activation.
+ * Mainnet (activation 0) never rotates.
+ */
+function predatesPqActivation(rot: boolean, network: string, keyTs: number | undefined): boolean {
+  if (!rot || !pqRequiredAt(network, Date.now())) return false;
+  return keyPredatesPqActivation(network, keyTs);
+}
+
+/** Pending staggered activation rotations, per channel. */
+const pqRotationTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+/**
+ * A channel activation rotation triggered by opening the channel or by
+ * background work waits `pqRotationStaggerMs(scope, wallet)` (spreads the
+ * members over 10 min), then re-checks whether someone already rotated; a user
+ * send rotates at once (see `ensureChannelKeyForSend`).
+ */
+function schedulePqRotation(acct: Acct, channelId: number, scope: Uint8Array): void {
+  if (pqRotationTimers.has(channelId) || !acct.account) return;
+  const delay = pqRotationStaggerMs(scope, acct.account);
+  e2elog('channel: key predates the post-quantum activation — rotation scheduled', { channelId, delayMs: delay });
+  pqRotationTimers.set(channelId, setTimeout(() => {
+    pqRotationTimers.delete(channelId);
+    if (!acct.stillValid()) return;
+    void (async () => {
+      const scopeHex = toHex(scope);
+      const nodeH = nodeHighest.get(channelId);
+      if (nodeH === undefined) return;
+      const top = keyStore.sendKey(scopeHex, nodeH);
+      if (!top) return;
+      const ep = top.epoch;
+      const keyTs = top.pair?.keyTs;
+      top.key.fill(0);
+      const rot = mayRotate(channelId, await hasPinFor(acct.account!, channelId));
+      // Someone else may have rotated meanwhile: only rotate if still needed.
+      if (acct.stillValid() && predatesPqActivation(rot, await getKleverNetwork(), keyTs)) await rotateChannelKey(channelId, ep + 1);
+    })().catch(() => undefined);
+  }, delay));
+}
+
 export async function rotateChannelKey(channelId: number, floor: number): Promise<void> {
   if (!Number.isSafeInteger(floor) || floor <= 0) return;
   // W6: a node-supplied floor must not drive back-to-back rotations — one in
@@ -1919,6 +1975,22 @@ export async function ensureChannelKeyForSend(
       authorVerified: usable || bestInfo?.authorVerified === true, fallbackEpoch: fb?.epoch ?? null,
     });
     if (plan.do !== 'fallback') fb?.key.fill(0);
+    // Post-quantum activation rotation (protocol §8.1.6, mobile 0.63.0): a
+    // rotating channel never sends under a key established before the
+    // activation (the PQ floor) — it moves to epoch + 1 first, at once (a user
+    // send is never staggered).
+    if (plan.do === 'use' || plan.do === 'fallback') {
+      const k = plan.do === 'use' ? best : fb!;
+      const network = await getKleverNetwork();
+      if (predatesPqActivation(rot, network, keyStore.info(scopeHex, k.epoch, k.key)?.pair?.keyTs)) {
+        e2elog('channel send: key predates the post-quantum activation — rotating', { channelId, epoch: k.epoch });
+        const ep = k.epoch;
+        best.key.fill(0);
+        fb?.key.fill(0);
+        void rotateChannelKey(channelId, ep + 1);
+        return 'rekeying';
+      }
+    }
     switch (plan.do) {
       case 'use':
         void coverChannelMembers(channelId, isPrivate).catch(() => {});

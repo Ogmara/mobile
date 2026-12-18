@@ -173,7 +173,9 @@ export default function ComposePostScreen({ route, navigation }: Props) {
       // post/edit is intentionally dropped, and the feed screen stays mounted
       // (ComposePost is a push on the same stack), so a plain goBack() would
       // leave a stale list.
-      navigation.navigate('NewsFeed', { refresh: Date.now() });
+      // popTo, not navigate: v7 navigate PUSHES a second NewsFeed over this
+      // form, so Back showed the submitted form again (double post).
+      navigation.popTo('NewsFeed', { refresh: Date.now() });
     } catch (e) {
       showAlert(t('error_generic'), e instanceof Error ? e.message : '');
     } finally {

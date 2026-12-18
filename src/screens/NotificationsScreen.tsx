@@ -21,6 +21,7 @@ import { useConnection } from '../context/ConnectionContext';
 import { debugLog } from '../lib/debug';
 import { formatDateTime } from '../lib/datetime';
 import { joinRouteForInviteNotification } from '../lib/privateInvite';
+import { navigateAnywhere } from '../lib/crossTabNav';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import NoAccountNotice from '../components/NoAccountNotice';
 
@@ -94,7 +95,7 @@ export default function NotificationsScreen({ navigation }: Props) {
       case 'mention':
       case 'reply':
         if (notif.channel_id) {
-          navigation.navigate('ChannelMessages' as any, {
+          navigateAnywhere(navigation, 'ChannelMessages', {
             channelId: notif.channel_id,
             channelName: `${notif.channel_id}`,
           });
@@ -104,7 +105,7 @@ export default function NotificationsScreen({ navigation }: Props) {
         navigation.navigate('UserProfile' as any, { address: notif.from });
         break;
       case 'dm':
-        navigation.navigate('DmConversation' as any, {
+        navigateAnywhere(navigation, 'DmConversation', {
           address: notif.from,
         });
         break;

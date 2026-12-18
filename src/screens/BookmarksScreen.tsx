@@ -25,6 +25,7 @@ import { debugLog } from '../lib/debug';
 import type { Envelope } from '@ogmara/sdk';
 import { MSG_TYPE_NAME } from '@ogmara/sdk';
 import { formatDateTime } from '../lib/datetime';
+import { navigateAnywhere } from '../lib/crossTabNav';
 import NoAccountNotice from '../components/NoAccountNotice';
 
 export default function BookmarksScreen() {
@@ -76,7 +77,7 @@ export default function BookmarksScreen() {
     return (
       <TouchableOpacity
         style={[styles.card, { backgroundColor: colors.bgSecondary }]}
-        onPress={() => navigation.navigate('NewsDetail', { msgId: item.msg_id, post: item })}
+        onPress={() => navigateAnywhere(navigation, 'NewsDetail', { msgId: item.msg_id, post: item })}
         activeOpacity={0.7}
       >
         <Text style={[styles.author, { color: colors.accentPrimary }]}>

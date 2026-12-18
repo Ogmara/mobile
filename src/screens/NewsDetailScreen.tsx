@@ -46,6 +46,7 @@ import { MSG_TYPE_NAME, normalizeMsgId, type Envelope } from '@ogmara/sdk';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import { openAccountSetupOr } from '../lib/firstRun';
+import { navigateAnywhere } from '../lib/crossTabNav';
 
 type Props = NativeStackScreenProps<NewsStackParamList, 'NewsDetail'>;
 
@@ -233,7 +234,7 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
 
   const handleEdit = useCallback(() => {
     if (!decoded || !canEdit) return;
-    navigation.navigate('ComposePost', {
+    navigateAnywhere(navigation, 'ComposePost', {
       editMsgId: msgId,
       editTitle: decoded.title,
       editContent: decoded.content,

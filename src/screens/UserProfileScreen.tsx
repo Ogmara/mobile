@@ -33,6 +33,7 @@ import { showAlert } from '../components/AlertHost';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { formatDateTime } from '../lib/datetime';
 import { openAccountSetupOr } from '../lib/firstRun';
+import { navigateAnywhere } from '../lib/crossTabNav';
 
 type Props = NativeStackScreenProps<SharedStackParams, 'UserProfile'>;
 
@@ -165,7 +166,7 @@ export default function UserProfileScreen({ route, navigation }: Props) {
   };
 
   const handleDm = () => {
-    navigation.navigate('DmConversation' as any, { address: profileAddress, displayName });
+    navigateAnywhere(navigation, 'DmConversation', { address: profileAddress, displayName });
   };
 
   const renderHeader = () => (
@@ -249,7 +250,7 @@ export default function UserProfileScreen({ route, navigation }: Props) {
       {isOwnProfile && (
         <TouchableOpacity
           style={[styles.editBtn, { borderColor: colors.border }]}
-          onPress={() => navigation.navigate('Settings' as any)}
+          onPress={() => navigateAnywhere(navigation, 'Settings')}
         >
           <Text style={{ color: colors.accentPrimary, fontWeight: '600' }}>{t('profile_edit')}</Text>
         </TouchableOpacity>
@@ -282,7 +283,7 @@ export default function UserProfileScreen({ route, navigation }: Props) {
     return (
       <TouchableOpacity
         style={[styles.postCard, { backgroundColor: colors.bgSecondary }]}
-        onPress={() => navigation.navigate('NewsDetail' as any, { msgId: item.msg_id, post: item })}
+        onPress={() => navigateAnywhere(navigation, 'NewsDetail', { msgId: item.msg_id, post: item })}
         activeOpacity={0.7}
       >
         {isRepost ? (

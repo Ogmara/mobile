@@ -5,6 +5,19 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.63.1] - 2026-12-24
+
+### Fixed
+
+- **On-chain device link, revoke and key-rotation calls used a wrong key format.**
+  The key was sent as 32 raw bytes, but the contract stores keys as their
+  64-character hex text and refuses the call. No screen uses these functions yet.
+  Now the same as web 0.89.1 and desktop 1.89.1: keys are sent as hex text
+  (lowercase when linking, the spelling found on-chain when revoking), a link is
+  always a full one, and `waitForTxResult` reports the on-chain result.
+- The verification texts said about 4.4 KLV network fee; it is about 11 KLV. The
+  verification fee itself was already read live and correct.
+
 ## [0.63.0] - 2026-12-16
 
 ### Added

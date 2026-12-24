@@ -10,6 +10,8 @@
  */
 
 import { addressToPubkey } from '@ogmara/sdk';
+import { publicKeyArg } from './contractKeyArg';
+import { activeKeySpelling, isUnrevokedDelegation, waitForTransaction } from './contractTx';
 import { vaultGetSigner } from './vault';
 import { getKleverNetwork } from './klever';
 import type { KleverNetwork } from './klever';
@@ -368,7 +370,7 @@ export interface RegisterOptions {
 /**
  * Register ("verify") a wallet on the Ogmara smart contract.
  *
- * Costs the Klever network fee (~4.4 KLV) PLUS the on-chain registration fee,
+ * Costs the Klever network fee (~11 KLV) PLUS the on-chain registration fee,
  * if governance has set one.
  */
 export async function registerUser(
@@ -505,23 +507,68 @@ export async function claimRewards(assetId: string): Promise<string> {
   return buildSignBroadcast([{ type: 9, payload: { claimType: 0, id: assetId } }]);
 }
 
-/** Delegate a device key. Cost: ~4.5 KLV. */
-export async function delegateDevice(
-  devicePubKeyHex: string,
-  permissions: number,
-  expiresAt: number,
-): Promise<string> {
+/**
+ * Delegate signing authority to a device key on-chain: always every
+ * permission and no expiry. A linked device acts with the wallet's full
+ * identity on L2, and nodes (l2-node 0.158.0+) do not link a device whose
+ * delegation is limited, so there is nothing narrower to offer.
+ * Cost: about 10 KLV in Klever network fees.
+ */
+export async function delegateDevice(devicePubKeyHex: string): Promise<string> {
   return invokeContract({
     functionName: 'delegateDevice',
-    args: [devicePubKeyHex, numberToHex(permissions), numberToHex(expiresAt)],
+    args: [publicKeyArg(devicePubKeyHex.toLowerCase()), numberToHex(0x07), numberToHex(0)],
   });
 }
 
-/** Revoke a device delegation. */
+/** Whether `wallet` has an unrevoked on-chain delegation under exactly this spelling. */
+async function hasUnrevokedDelegation(wallet: string, key: string): Promise<boolean> {
+  const provider = PROVIDERS[await getKleverNetwork()];
+  const walletHex = Array.from(addressToPubkey(wallet), (b) => b.toString(16).padStart(2, '0')).join('');
+  const resp = await fetchWithTimeout(`${provider.node}/vm/query`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      scAddress: await resolveContractAddress(),
+      funcName: 'getDelegation',
+      args: [walletHex, publicKeyArg(key)],
+    }),
+  });
+  if (!resp.ok) throw new Error(`vm/query HTTP ${resp.status}`);
+  const body = await resp.json();
+  // "Delegation not found" is a contract error, without return data.
+  return isUnrevokedDelegation(body?.data?.data?.returnData?.[0]);
+}
+
+/**
+ * Revoke a device delegation, under the spelling the key was delegated with
+ * (see `activeKeySpelling`).
+ */
 export async function revokeDevice(devicePubKeyHex: string): Promise<string> {
+  const activeWallet = () => {
+    const signer = requireSigner();
+    return signer.walletAddress || signer.address;
+  };
+  const wallet = activeWallet();
+  const key = await activeKeySpelling(devicePubKeyHex, (k) => hasUnrevokedDelegation(wallet, k));
+  // The lookup takes a moment; never sign with an account switched to meanwhile.
+  if (activeWallet() !== wallet) throw new Error('The active wallet changed; nothing was sent');
   return invokeContract({
     functionName: 'revokeDevice',
-    args: [devicePubKeyHex],
+    args: [publicKeyArg(key)],
+  });
+}
+
+/**
+ * Wait for a transaction's on-chain result: `true` = succeeded, `false` = no
+ * result yet after about 40 seconds. Throws with the reason if it failed.
+ * A broadcast alone does not mean the contract accepted the call.
+ */
+export async function waitForTxResult(txHash: string): Promise<boolean> {
+  const provider = PROVIDERS[await getKleverNetwork()];
+  return waitForTransaction(async () => {
+    const resp = await fetchWithTimeout(`${provider.api}/v1.0/transaction/${txHash}`);
+    return resp.ok ? ((await resp.json())?.data?.transaction ?? null) : null;
   });
 }
 
@@ -537,6 +584,6 @@ export async function voteOnProposal(proposalId: number, support: boolean): Prom
 export async function updatePublicKey(newPublicKeyHex: string): Promise<string> {
   return invokeContract({
     functionName: 'updatePublicKey',
-    args: [newPublicKeyHex],
+    args: [publicKeyArg(newPublicKeyHex.toLowerCase())],
   });
 }

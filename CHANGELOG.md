@@ -51,6 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After an automatic change of node, this device's encryption key was not published on
   the new one until the next start, so others could not encrypt to it there.
 
+### Security
+
+- Android releases are built by GitHub and signed with Ogmara's own key. Test builds up
+  to now used the public Android debug key, so anyone could have made an update for them.
+  Such a test build does not accept the new APK as a normal update. **Do not uninstall
+  it without a backup of your wallet keys**: uninstalling deletes them.
+
 ## [0.63.2] - 2026-12-25
 
 ### Fixed

@@ -14,7 +14,6 @@ name: Android release
 on:
   push:
     tags: ['v*']
-    branches: [android-release] # TEMP: trial build
   workflow_dispatch:
 
 permissions:
@@ -118,6 +117,8 @@ jobs:
     environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -148,6 +149,11 @@ jobs:
           grep -q "certificate SHA-256 digest: $CERT_SHA256" certs.txt
           sha256sum "$APK" | tee "$APK.sha256"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
+
+      # GitHub's own record that this file was built by this workflow.
+      - uses: actions/attest@v4
+        with:
+          subject-path: ${{ steps.sign.outputs.apk }}
 
       - name: Create the GitHub release
         env:

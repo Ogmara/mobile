@@ -11,6 +11,7 @@ import { AppState, type AppStateStatus } from 'react-native';
 import { OgmaraClient, WsSubscription, subscribe, buildDeviceClaim, type WsEvent } from '@ogmara/sdk';
 import type { WalletSigner } from '@ogmara/sdk';
 import { getSetting, setSetting } from '../lib/settings';
+import { chooseNode } from '../lib/nodeLatency';
 import { findBestNode, getAvailableNodes, newNodeClient, savedNodeUrl, saveNode } from '../lib/api';
 import { createNodeSession, type NodeHealth } from '../lib/nodeSession';
 import {
@@ -250,15 +251,12 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     }
   }
 
-  /** A node clearly faster than `url` (120 ms or more, so noise never flips it),
-   *  unless the user chose `url`. Keeps the app fast without blocking the start. */
+  /** A node clearly faster than `url` (nodeLatency.ts), unless the user chose `url`.
+   *  Keeps the app fast without blocking the start. */
   async function fasterNode(url: string): Promise<string | null> {
     if ((await getSetting('nodePinned')) === '1') return null;
-    const nodes = await getAvailableNodes(); // sorted by ping
-    const best = nodes[0];
-    if (!best || best.ping === Infinity || best.url === url) return null;
-    const ping = nodes.find((n) => n.url === url)?.ping ?? Infinity;
-    return best.ping + 120 < ping ? best.url : null;
+    const best = chooseNode(await getAvailableNodes(), url);
+    return best === url ? null : best;
   }
 
   async function initClient() {

@@ -19,6 +19,8 @@ import {
 import { getSetting, setSetting } from './settings';
 import { getKleverNetwork, getKnownKleverNetwork } from './klever';
 import { isOtherNetwork, nodesOfNetwork, parseNodeNetworks } from './networkChoice';
+import { FIRST_PING_TIMEOUT_MS, pingAgain, SEARCH_LIMIT_MS, SOURCE_LIMIT_MS, withLimit } from './nodeLatency';
+import { pingOlderNodes, recentEndpoints } from './registryNodes';
 
 let client: OgmaraClient | null = null;
 
@@ -100,11 +102,6 @@ export async function removeKnownNode(url: string): Promise<void> {
 
 // ── Discovery ──────────────────────────────────────────────────────────
 
-/** Drop SC-registered nodes whose last on-chain anchor is older than this. A node
- *  doesn't auto-deregister when it goes offline, so the client applies the staleness
- *  filter. Never-anchored nodes (lastAnchorAt === 0) are kept (may be coming online). */
-const SC_MAX_ANCHOR_AGE_SECS = 7 * 24 * 60 * 60;
-
 /**
  * Discover available nodes with ping times, sorted by latency. UNION of three
  * decentralized sources, deduped by hostname, current node first:
@@ -120,21 +117,22 @@ const SC_MAX_ANCHOR_AGE_SECS = 7 * 24 * 60 * 60;
  *
  * `allowPrivateHosts` is enabled so a user can connect to their own L2 node on the LAN.
  */
-export async function getAvailableNodes(): Promise<NodeWithPing[]> {
+export function getAvailableNodes(): Promise<NodeWithPing[]> {
+  return withLimit(searchNodes(), SEARCH_LIMIT_MS, []);
+}
+
+async function searchNodes(): Promise<NodeWithPing[]> {
   const currentUrl = await getCurrentNodeUrl();
   const opts = { allowPrivateHosts: true };
 
-  const discovered = currentUrl
-    ? await discoverAndPingNodes(currentUrl, opts).catch(() => [] as NodeWithPing[])
-    : [];
+  const [discovered, scNodes] = await Promise.all([
+    currentAndPeers(currentUrl),
+    withLimit(discoverNodesViaSc(await discoveryNetwork()), SOURCE_LIMIT_MS, []),
+  ]);
   const discoveredUrls = new Set(discovered.map((n) => n.url));
 
   const nowSecs = Math.floor(Date.now() / 1000);
-  const scNodes = await discoverNodesViaSc(await discoveryNetwork()).catch(() => []);
-  const scUrls = scNodes
-    .filter((n) => !!n.endpoint)
-    .filter((n) => !n.lastAnchorAt || nowSecs - n.lastAnchorAt <= SC_MAX_ANCHOR_AGE_SECS)
-    .map((n) => n.endpoint as string);
+  const scUrls = recentEndpoints(scNodes, nowSecs);
 
   const extras: string[] = [];
   const pushExtra = (url: string) => {
@@ -144,14 +142,20 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
   for (const url of scUrls) pushExtra(url);
   for (const url of await getKnownNodes()) pushExtra(url);
 
-  const extraPings = await Promise.all(
-    extras.map(async (url) => ({ url, ping: await pingNode(url, 5000, opts) })),
-  );
+  const ping = (url: string, timeoutMs = FIRST_PING_TIMEOUT_MS) => pingNode(url, timeoutMs, opts);
+  const extraPings: NodeWithPing[] = await Promise.all(extras.map(async (url) => ({ url, ping: await ping(url) })));
+  // No node that anchored lately answers: the older ones may still work.
+  const older = await pingOlderNodes(scNodes, [...discovered, ...extraPings], ping, async (url) => {
+    const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health(), 5000, null);
+    return h !== null && !isOtherNetwork(h.network, await getKleverNetwork());
+  }, nowSecs);
 
   // Hostname-level dedup: keep the current URL, else the lowest ping per host.
-  const merged = await onThisNetwork([...discovered, ...extraPings], currentUrl, new Set(extras));
+  const merged = await onThisNetwork(
+    [...discovered, ...extraPings, ...older], currentUrl, new Set([...extras, ...older.map((n) => n.url)]),
+  );
   const byHost = new Map<string, NodeWithPing>();
-  for (const n of merged) {
+  for (const n of await pingAgain(merged, ping)) {
     let host: string;
     try { host = new URL(n.url).hostname; } catch { host = n.url; }
     const existing = byHost.get(host);
@@ -169,6 +173,21 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
   });
 }
 
+/** For the current node's peer list and the pings of its peers. */
+const PEERS_LIMIT_MS = 12_000;
+
+/**
+ * The current node and the peers it lists. A dead one is asked only once: the SDK
+ * would wait for its ping and then for its peer list.
+ */
+async function currentAndPeers(currentUrl: string): Promise<NodeWithPing[]> {
+  if (!currentUrl) return [];
+  const ping = await pingNode(currentUrl, FIRST_PING_TIMEOUT_MS, { allowPrivateHosts: true });
+  const known = { url: currentUrl, ping };
+  if (ping === Infinity) return [known];
+  return withLimit<NodeWithPing[]>(discoverAndPingNodes(currentUrl, { allowPrivateHosts: true }), PEERS_LIMIT_MS, [known]);
+}
+
 /** Only the nodes of the configured network, by what their `/health` names now or named last. */
 async function onThisNetwork(
   nodes: NodeWithPing[], currentUrl: string, ownSources: ReadonlySet<string>,
@@ -177,11 +196,8 @@ async function onThisNetwork(
   const reported = new Map<string, unknown>();
   const urls = new Set(nodes.filter((n) => n.ping !== Infinity).map((n) => n.url));
   await Promise.all([...urls].map(async (url) => {
-    try {
-      reported.set(url, (await new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health()).network);
-    } catch {
-      /* went away since the ping: its last report counts */
-    }
+    const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health(), 5000, null);
+    if (h) reported.set(url, h.network); // else it went away since the ping: its last report counts
   }));
   const last = parseNodeNetworks(await getSetting('nodeNetworks').catch(() => null));
   const r = nodesOfNetwork(nodes, reported, last, network);

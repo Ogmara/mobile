@@ -5,6 +5,27 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.1] - 2026-12-25
+
+### Fixed
+
+- **A fresh install could find no node although nodes were running.** Nodes whose last
+  on-chain anchor is older than seven days were never tried. A node stops anchoring when
+  its wallet runs out of KLV, but keeps working. When no recently anchored node answers,
+  the app now tries the older registered nodes too, newest anchor first.
+- **A first start could be slow and end up on a far-away node.** The app no longer waits
+  longer than 3 s for a node that does not answer (before: 5 s). After a first start it
+  looks once more and moves to another node when that one is clearly faster.
+- **A saved node that is gone no longer delays the search by 10 s or more.**
+- A node that starts to answer and then stalls no longer blocks the search until the app
+  is restarted.
+- **The fastest node is measured more reliably.** Each node was timed once, including the
+  connection setup, so one lost packet could make the nearest node look like the slowest.
+  Each node that answers is now timed twice and the better time counts. The times in the
+  node list are therefore often lower than before.
+- At the next start the app keeps using the saved node, as before, and now moves to another
+  one when that is at least 50 ms faster (before: 120 ms, on the less exact times).
+
 ## [0.64.0] - 2026-12-25
 
 ### Changed

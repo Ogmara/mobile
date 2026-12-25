@@ -148,9 +148,12 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>) {
       if (picking || confirmed || (picks > 0 && !refused)) return;
       const mine = picks;
       await search();
-      if (!confirmed || !first || client !== first) return;
+      if (!confirmed) return;
+      // Also after a first start: one bad measurement must not decide it for good,
+      // and the node just found may know nodes the registry did not give us.
+      const now = client;
       const better = await d.faster(url).catch(() => null);
-      if (better && mine === picks && client === first) await adopt(better, mine);
+      if (better && mine === picks && client === now) await adopt(better, mine);
     },
 
     /** The user's pick. False when the node is on another network: nothing changed then. */

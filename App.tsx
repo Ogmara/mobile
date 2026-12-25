@@ -18,7 +18,7 @@ import { AppState, Linking, type AppStateStatus } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { StatusBar } from 'expo-status-bar';
 import Constants from 'expo-constants';
-import { NavigationContainer, getActionFromState, type NavigationContainerRef } from '@react-navigation/native';
+import { NavigationContainer, type NavigationContainerRef } from '@react-navigation/native';
 import * as Notifications from 'expo-notifications';
 import { ThemeProvider, useTheme } from './src/theme';
 import { ConnectionProvider, useConnection } from './src/context/ConnectionContext';
@@ -30,7 +30,7 @@ import { isLockEnabled, getLockTimeout } from './src/lib/appLock';
 import { initDebugMode, installGlobalErrorHandler, debugLog } from './src/lib/debug';
 import { vaultMigrationsReady, verifyVaultIntegrity } from './src/lib/vaultMigration';
 import { setupNotificationChannel, parseNotificationData } from './src/lib/push';
-import { getLinkingConfig, linkingConfig, noteInboundUrl, stateForInboundUrl, takeRecentInboundUrl } from './src/lib/deepLinks';
+import { actionForInboundUrl, getLinkingConfig, noteInboundUrl, takeRecentInboundUrl } from './src/lib/deepLinks';
 import TabNavigator from './src/navigation/TabNavigator';
 import LockScreen from './src/screens/LockScreen';
 import { takePendingRoute } from './src/lib/pendingRoute';
@@ -129,10 +129,8 @@ function AppContent() {
   // `stateForInboundUrl` → `resolveInboundPath` → `parsePermalink`.
   const linkingOptions = useMemo(() => getLinkingConfig(), []);
   const dispatchInboundUrl = (url: string) => {
-    const state = stateForInboundUrl(url);
-    if (!state || !navigationRef.current) return;
-    const action = getActionFromState(state, linkingConfig as never);
-    if (action) navigationRef.current.dispatch(action);
+    const action = actionForInboundUrl(url);
+    if (action) navigationRef.current?.dispatch(action);
   };
   useEffect(() => {
     const sub = Linking.addEventListener('url', ({ url }) => {

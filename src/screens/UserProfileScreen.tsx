@@ -34,6 +34,7 @@ import VerifiedBadge from '../components/VerifiedBadge';
 import { formatDateTime } from '../lib/datetime';
 import { openAccountSetupOr } from '../lib/firstRun';
 import { navigateAnywhere } from '../lib/crossTabNav';
+import UserName from '../components/UserName';
 
 type Props = NativeStackScreenProps<SharedStackParams, 'UserProfile'>;
 
@@ -296,7 +297,7 @@ export default function UserProfileScreen({ route, navigation }: Props) {
             {repostFields.original_available ? (
               <View style={[styles.repostQuote, { borderColor: colors.border }]}>
                 <Text style={[styles.repostQuoteAuthor, { color: colors.textSecondary }]}>
-                  {repostFields.original_author ? `${repostFields.original_author.slice(0, 16)}...` : ''}
+                  {repostFields.original_author ? <UserName address={repostFields.original_author} /> : ''}
                 </Text>
                 {repostFields.original_deleted ? (
                   <Text style={{ color: colors.textSecondary, fontStyle: 'italic', fontSize: fontSize.sm }}>

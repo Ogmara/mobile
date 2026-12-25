@@ -180,13 +180,17 @@ export function parseNotificationData(
   // the focused tab, so a flat `DmConversation` did nothing unless the DMs tab
   // was already open.
   if (type === 'dm') {
+    // Untrusted payload: without a sender there is no conversation to open.
+    if (typeof data.sender !== 'string' || !data.sender.startsWith('klv1')) return null;
     return {
       screen: 'DmTab',
       params: {
         screen: 'DmConversation',
         initial: false,
+        // Back to an open conversation instead of moving it (crossTabNav.ts).
+        pop: true,
         params: {
-          address: data.sender as string,
+          address: data.sender,
         },
       },
     };

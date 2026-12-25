@@ -20,6 +20,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useTheme, spacing, fontSize, radius } from '../theme';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
+import { navigateAnywhere } from '../lib/crossTabNav';
 
 // Namespaced per wallet (walletScope.ts): saved contacts are account data,
 // and a global key meant one account's addressbook was visible to the next
@@ -92,7 +93,7 @@ export default function AddressbookScreen() {
   const renderContact = ({ item }: { item: Contact }) => (
     <TouchableOpacity
       style={[styles.row, { borderBottomColor: colors.border }]}
-      onPress={() => navigation.navigate('DmTab', { screen: 'DmConversation', params: { address: item.address, displayName: item.name } })}
+      onPress={() => navigateAnywhere(navigation, 'DmConversation', { address: item.address, displayName: item.name })}
       onLongPress={() => handleDelete(item.address)}
       activeOpacity={0.7}
     >

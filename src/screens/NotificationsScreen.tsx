@@ -24,6 +24,7 @@ import { joinRouteForInviteNotification } from '../lib/privateInvite';
 import { navigateAnywhere } from '../lib/crossTabNav';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import NoAccountNotice from '../components/NoAccountNotice';
+import UserName from '../components/UserName';
 
 type Props = NativeStackScreenProps<any, 'Notifications'>;
 
@@ -160,7 +161,7 @@ export default function NotificationsScreen({ navigation }: Props) {
       </View>
       <View style={styles.content}>
         <Text style={[styles.label, { color: colors.textPrimary }]}>
-          <Text style={{ fontWeight: '700' }}>{item.from.slice(0, 12)}...</Text>
+          <Text style={{ fontWeight: '700' }}><UserName address={item.from} chars={12} /></Text>
           {' '}{getLabel(item.type)}
         </Text>
         {item.content_preview && (

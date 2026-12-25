@@ -84,6 +84,7 @@ import type { ChatStackParamList } from '../navigation/types';
 import type { PayloadButtonRow } from '../lib/payloadDecoder';
 import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
 import NoAccountNotice from '../components/NoAccountNotice';
+import { navigateAnywhere } from '../lib/crossTabNav';
 
 type Props = NativeStackScreenProps<ChatStackParamList, 'ChannelMessages'>;
 
@@ -1900,7 +1901,7 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
         </View>
         {signer && (
           <TouchableOpacity
-            onPress={() => navigation.navigate('ChannelAdmin', { channelId, channelName })}
+            onPress={() => navigateAnywhere(navigation, 'ChannelAdmin', { channelId, channelName })}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Text style={{ color: colors.textSecondary, fontSize: fontSize.lg }}>⚙</Text>

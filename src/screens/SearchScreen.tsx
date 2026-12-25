@@ -28,6 +28,7 @@ import { debugLog } from '../lib/debug';
 import { addJoinedChannel } from '../lib/joinedChannels';
 import type { Envelope, Channel } from '@ogmara/sdk';
 import type { SearchStackParamList } from '../navigation/types';
+import { navigateAnywhere } from '../lib/crossTabNav';
 
 type NavProp = NativeStackNavigationProp<SearchStackParamList, 'SearchHome'>;
 
@@ -145,7 +146,7 @@ export default function SearchScreen() {
     return (
       <TouchableOpacity
         style={[styles.row, { borderBottomColor: colors.border }]}
-        onPress={() => navigation.navigate('NewsDetail', { msgId: post.msg_id, post })}
+        onPress={() => navigateAnywhere(navigation, 'NewsDetail', { msgId: post.msg_id, post })}
       >
         <View style={[styles.badge, { backgroundColor: colors.accentSecondary }]}>
           <Text style={[styles.badgeText, { color: colors.textInverse }]}>N</Text>

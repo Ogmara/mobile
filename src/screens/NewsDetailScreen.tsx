@@ -30,6 +30,7 @@ import NewsReactionBar from '../components/NewsReactionBar';
 import PostImage from '../components/PostImage';
 import FormattedText from '../components/FormattedText';
 import VerifiedBadge from '../components/VerifiedBadge';
+import UserName, { UserVerifiedBadge } from '../components/UserName';
 import TipDialog from '../components/TipDialog';
 import { ImageViewerModal } from '../components/ImageViewerModal';
 import { useTranslation } from 'react-i18next';
@@ -130,7 +131,7 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
   const [deleted, setDeleted] = useState(false);
   const [viewerImage, setViewerImage] = useState<string | null>(null);
   const [showTip, setShowTip] = useState(false);
-  const { verified: authorVerified } = useUserDisplay(rawPost?.author);
+  const { displayName: authorName, verified: authorVerified } = useUserDisplay(rawPost?.author);
 
   const post = rawPost ? normalizeEnvelope(rawPost) : null;
   // `Envelope.msg_type` is typed `number` (the signed wire envelope's
@@ -345,7 +346,7 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
             onPress={() => navigation.navigate('UserProfile', { address: post.author })}
           >
             <Text style={[styles.author, { color: colors.accentPrimary }]}>
-              {post.author.slice(0, 20)}...
+              {authorName || `${post.author.slice(0, 20)}...`}
             </Text>
             <VerifiedBadge verified={authorVerified} />
           </TouchableOpacity>
@@ -363,11 +364,11 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
                   activeOpacity={0.8}
                   onPress={() =>
                     repostFields.original_id &&
-                    navigation.push('NewsDetail', { msgId: repostFields.original_id })
+                    navigateAnywhere(navigation, 'NewsDetail', { msgId: repostFields.original_id })
                   }
                 >
                   <Text style={[styles.repostQuoteAuthor, { color: colors.textSecondary }]}>
-                    {repostFields.original_author ? `${repostFields.original_author.slice(0, 20)}...` : ''}
+                    {repostFields.original_author ? <UserName address={repostFields.original_author} chars={20} /> : ''}
                   </Text>
                   {repostFields.original_deleted ? (
                     <Text style={{ color: colors.textSecondary, fontStyle: 'italic' }}>
@@ -506,10 +507,11 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
                   }}
                 >
                   <View style={styles.commentHead}>
-                    <TouchableOpacity onPress={() => navigation.navigate('UserProfile', { address: c.author })} style={{ flex: 1 }}>
+                    <TouchableOpacity onPress={() => navigation.navigate('UserProfile', { address: c.author })} style={styles.commentAuthorRow}>
                       <Text style={[styles.commentAuthor, { color: colors.accentPrimary }]} numberOfLines={1}>
-                        {c.author.slice(0, 20)}...
+                        <UserName address={c.author} chars={20} />
                       </Text>
+                      <UserVerifiedBadge address={c.author} />
                     </TouchableOpacity>
                     {!isDeleted && /^[0-9a-f]{64}$/.test(id) && (
                       <TouchableOpacity
@@ -613,7 +615,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   commentHead: { flexDirection: 'row', alignItems: 'center', marginBottom: 2, gap: spacing.sm },
-  commentAuthor: { fontSize: fontSize.xs, fontWeight: '600' },
+  commentAuthorRow: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  commentAuthor: { fontSize: fontSize.xs, fontWeight: '600', flexShrink: 1 },
   replySection: {
     marginHorizontal: spacing.md,
     marginBottom: spacing.xl,

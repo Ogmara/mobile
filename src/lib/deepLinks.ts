@@ -19,8 +19,9 @@
  */
 
 import { Linking } from 'react-native';
-import { getStateFromPath, type LinkingOptions } from '@react-navigation/native';
+import { getActionFromState, getStateFromPath, type LinkingOptions } from '@react-navigation/native';
 import { linkingConfig, resolveInboundPath, pathFromInboundUrl } from './deepLinkPaths';
+import { popToOpenScreen } from './crossTabNav';
 
 export { linkingConfig };
 
@@ -58,6 +59,13 @@ export function stateForInboundUrl(url: string): ReturnType<typeof getStateFromP
   return getStateFromPath(resolved, linkingConfig as never) ?? undefined;
 }
 
+/** The navigation action for an inbound URL (App.tsx dispatches it itself when
+ *  the container could not), or undefined when the app does not handle it. */
+export function actionForInboundUrl(url: string): ReturnType<typeof getActionFromState> {
+  const state = stateForInboundUrl(url);
+  return state ? popToOpenScreen(getActionFromState(state, linkingConfig as never)) : undefined;
+}
+
 /** Build a linking configuration object for NavigationContainer. */
 export function getLinkingConfig(): LinkingOptions<{}> {
   return {
@@ -79,5 +87,7 @@ export function getLinkingConfig(): LinkingOptions<{}> {
       if (!resolved) return undefined;
       return getStateFromPath(resolved, options);
     },
+    // An open post or conversation is gone back to, not moved (crossTabNav.ts).
+    getActionFromState: (state, options) => popToOpenScreen(getActionFromState(state, options)),
   };
 }

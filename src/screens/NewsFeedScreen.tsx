@@ -49,6 +49,8 @@ import {
   allFollowedTags,
   tagsForGroup,
 } from '../lib/topicGroups';
+import { navigateAnywhere } from '../lib/crossTabNav';
+import UserName from '../components/UserName';
 
 const PAGE = 20;
 const MAX_POSTS = 500;
@@ -551,7 +553,7 @@ export default function NewsFeedScreen() {
       colors={colors}
       myAddress={myAddress}
       onTip={setTipTarget}
-      onPress={() => navigation.navigate('NewsDetail', { msgId: item.msg_id, post: item })}
+      onPress={() => navigateAnywhere(navigation, 'NewsDetail', { msgId: item.msg_id, post: item })}
       onAuthorPress={() => navigation.navigate('UserProfile', { address: item.author })}
     />
   );
@@ -656,7 +658,7 @@ export default function NewsFeedScreen() {
       <TouchableOpacity
         style={[styles.fab, { backgroundColor: colors.accentPrimary }]}
         activeOpacity={0.8}
-        onPress={() => navigation.navigate('ComposePost')}
+        onPress={() => navigateAnywhere(navigation, 'ComposePost')}
       >
         <Text style={[styles.fabText, { color: colors.textInverse }]}>+</Text>
       </TouchableOpacity>
@@ -816,13 +818,11 @@ function NewsCard({
               activeOpacity={0.8}
               onPress={() =>
                 repostFields.original_id &&
-                navigation.navigate('NewsDetail', { msgId: repostFields.original_id })
+                navigateAnywhere(navigation, 'NewsDetail', { msgId: repostFields.original_id })
               }
             >
               <Text style={[styles.repostQuoteAuthor, { color: colors.textSecondary }]}>
-                {repostFields.original_author
-                  ? `${repostFields.original_author.slice(0, 16)}...`
-                  : ''}
+                {repostFields.original_author ? <UserName address={repostFields.original_author} /> : ''}
               </Text>
               {repostFields.original_deleted ? (
                 <Text style={{ color: colors.textSecondary, fontStyle: 'italic', fontSize: fontSize.sm }}>

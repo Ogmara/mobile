@@ -5,6 +5,27 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.2] - 2026-12-25
+
+### Fixed
+
+- **News could go blank.** Opening a post, then its author's profile, then the same post
+  again, and going back ended on an empty News page. The app now returns to the post that
+  is already open. Conversations, the post editor and the channel settings had the same
+  problem and are fixed too, also when opened from the address book, a notification or a link.
+- **The full news page showed the wallet address instead of the user name.** It now shows
+  the name of the author, of the author of a reposted post, and of everyone who commented
+  (with the verified badge). Bookmarks, notifications and the quoted post in the feed and
+  on profiles show names too.
+- When the same user appeared several times on a screen, only one place got the name and
+  picture on the first visit. Now all of them do. Names are asked for six at a time, and
+  a node that stalls no longer keeps a name missing until the app is restarted.
+- A notification about a direct message without a valid sender is ignored.
+
+### Changed
+
+- `react-native-screens` 4.30.1 → 4.31.0.
+
 ## [0.64.1] - 2026-12-25
 
 ### Fixed

@@ -27,6 +27,7 @@ import { MSG_TYPE_NAME } from '@ogmara/sdk';
 import { formatDateTime } from '../lib/datetime';
 import { navigateAnywhere } from '../lib/crossTabNav';
 import NoAccountNotice from '../components/NoAccountNotice';
+import UserName from '../components/UserName';
 
 export default function BookmarksScreen() {
   const { t } = useTranslation();
@@ -81,7 +82,7 @@ export default function BookmarksScreen() {
         activeOpacity={0.7}
       >
         <Text style={[styles.author, { color: colors.accentPrimary }]}>
-          {item.author.slice(0, 16)}...
+          <UserName address={item.author} />
         </Text>
         {isRepost ? (
           <>
@@ -93,7 +94,7 @@ export default function BookmarksScreen() {
             {repostFields.original_available ? (
               <View style={[styles.repostQuote, { borderColor: colors.border }]}>
                 <Text style={[styles.repostQuoteAuthor, { color: colors.textSecondary }]}>
-                  {repostFields.original_author ? `${repostFields.original_author.slice(0, 16)}...` : ''}
+                  {repostFields.original_author ? <UserName address={repostFields.original_author} /> : ''}
                 </Text>
                 {repostFields.original_deleted ? (
                   <Text style={{ color: colors.textSecondary, fontStyle: 'italic', fontSize: fontSize.sm }}>

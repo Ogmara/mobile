@@ -33,6 +33,7 @@ import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import { formatDateTime } from '../lib/datetime';
 import NoAccountNotice from '../components/NoAccountNotice';
+import { navigateAnywhere } from '../lib/crossTabNav';
 
 type NavProp = NativeStackNavigationProp<DmStackParamList, 'DmList'>;
 
@@ -156,14 +157,14 @@ export default function DmListScreen() {
     }
     setNewDmOpen(false);
     setNewDmAddress('');
-    navigation.navigate('DmConversation', { address: addr });
+    navigateAnywhere(navigation, 'DmConversation', { address: addr });
   };
 
   const renderConversation = ({ item }: { item: DmConversation }) => (
     <DmConversationRow
       item={item}
       colors={colors}
-      onPress={(displayName) => navigation.navigate('DmConversation', {
+      onPress={(displayName) => navigateAnywhere(navigation, 'DmConversation', {
         address: item.peer,
         ...(displayName ? { displayName } : {}),
       })}

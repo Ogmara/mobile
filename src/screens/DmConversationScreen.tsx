@@ -181,7 +181,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
   // Tagged with `peerAddress` AND `nodeUrl` at fetch time — see
   // ChannelMessagesScreen's identical fetcher for why (`useApi` has no
   // built-in staleness guard against an out-of-order resolution, and
-  // `nodeUrl` specifically guards against `maybeOptimizeNode()`'s automatic
+  // `nodeUrl` specifically guards against `nodeSession.ts`'s automatic
   // background node switch resolving a stale fetch after the switch).
   const { data, refetch } = useApi(
     async () => {

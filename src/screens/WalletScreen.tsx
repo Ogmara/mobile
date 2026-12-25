@@ -24,7 +24,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { MoreStackParamList } from '../navigation/types';
 import { useTheme, spacing, fontSize, radius } from '../theme';
 import { useConnection } from '../context/ConnectionContext';
-import { vaultExportKey } from '../lib/vault';
+import { vaultExportKeyFor } from '../lib/vault';
 import { loadRegistrationCost, isWalletRegistered } from '../lib/registration';
 import { registerUser, getExplorerTxUrl } from '../lib/kleverTx';
 import { debugLog } from '../lib/debug';
@@ -37,7 +37,7 @@ export default function WalletScreen() {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const navigation = useNavigation<NativeStackNavigationProp<MoreStackParamList, 'Wallet'>>();
-  const { address, signer, setWallet, generateWallet } = useConnection();
+  const { address, signer, setWallet, disconnectWallet, generateWallet } = useConnection();
   const [importKey, setImportKey] = useState('');
   const [showImport, setShowImport] = useState(false);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
@@ -92,7 +92,7 @@ export default function WalletScreen() {
           text: 'I understand, reveal key',
           style: 'destructive',
           onPress: async () => {
-            const key = await vaultExportKey();
+            const key = await vaultExportKeyFor(address ?? '');
             if (key) {
               setRevealedKey(key);
               setCopied(false);
@@ -130,7 +130,10 @@ export default function WalletScreen() {
         {
           text: t('wallet_disconnect'),
           style: 'destructive',
-          onPress: () => setWallet(null),
+          onPress: () => {
+            disconnectWallet(address ?? '').catch((e) =>
+              showAlert(t('wallet_disconnect'), e instanceof Error ? e.message.slice(0, 200) : ''));
+          },
         },
       ],
     );

@@ -16,11 +16,13 @@ const KEYS = {
   theme: 'ogmara.theme',
   startScreen: 'ogmara.default_start_screen',
   nodeUrl: 'ogmara.node_url',
-  // Klever network the cold-boot SC node discovery targets. Persisted from the
-  // connected node's /health.network; defaults to testnet during the testnet phase.
+  // The Klever network this install runs on. Read and written only by klever.ts
+  // (default: mainnet for a new install, networkChoice.ts).
   kleverNetwork: 'ogmara.klever_network',
   // JSON array of node URLs the user has successfully switched to (picker memory).
   knownNodes: 'ogmara.known_nodes',
+  // JSON object, node URL → the network it last reported (networkChoice.ts).
+  nodeNetworks: 'ogmara.node_networks',
   // '1' when the user explicitly picked a node in the picker — auto best-ping
   // optimization then leaves their choice alone.
   nodePinned: 'ogmara.node_pinned',

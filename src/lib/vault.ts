@@ -59,6 +59,32 @@ let activeAddress: string | null = null;
  */
 export async function vaultListAccounts(): Promise<AccountEntry[]> {
   await vaultMigrationsReady();
+  const merged = await indexStep(mergeAndPersistIndex);
+
+  // Probing is for DISPLAY only: an entry whose slot does not currently read
+  // is reported as unusable rather than deleted, so a transient failure is
+  // recoverable on the next launch.
+  const confirmed: AccountEntry[] = [];
+  for (const e of merged) {
+    if (await hasSlot(e.a)) confirmed.push(e);
+  }
+  return confirmed;
+}
+
+/**
+ * Every read-change-write of the index runs through here, one after the other.
+ * Side by side, a list refresh would write its older copy back over an account
+ * added (or removed) meanwhile. Never call it from inside itself.
+ */
+let indexSteps: Promise<unknown> = Promise.resolve();
+function indexStep<T>(step: () => Promise<T>): Promise<T> {
+  const run = indexSteps.then(step);
+  indexSteps = run.catch(() => {});
+  return run;
+}
+
+/** The union of every index source, written back to both indexes. */
+async function mergeAndPersistIndex(): Promise<AccountEntry[]> {
   const primary = parseIndex(await AsyncStorage.getItem(AS.primaryIndex).catch(() => null));
   const mirror = parseMirror(await SecureStore.getItemAsync(SS.mirror).catch(() => null));
   const allKeys = await AsyncStorage.getAllKeys().catch(() => [] as string[]);
@@ -88,15 +114,7 @@ export async function vaultListAccounts(): Promise<AccountEntry[]> {
   // would be unreachable forever. Removal happens in `vaultRemoveAccount`
   // and nowhere else.
   if (merged.length > 0) await persistIndex(merged);
-
-  // Probing is for DISPLAY only: an entry whose slot does not currently read
-  // is reported as unusable rather than deleted, so a transient failure is
-  // recoverable on the next launch.
-  const confirmed: AccountEntry[] = [];
-  for (const e of merged) {
-    if (await hasSlot(e.a)) confirmed.push(e);
-  }
-  return confirmed;
+  return merged;
 }
 
 async function hasSlot(addr: string): Promise<boolean> {
@@ -122,16 +140,20 @@ async function readPersistedIndex(): Promise<AccountEntry[]> {
 }
 
 /** Add one entry to the persisted index, preserving everything already there. */
-async function persistIndexAdding(entry: AccountEntry): Promise<void> {
-  const current = await readPersistedIndex();
-  if (current.some((e) => e.a === entry.a)) return;
-  await persistIndex([...current, entry]);
+function persistIndexAdding(entry: AccountEntry): Promise<void> {
+  return indexStep(async () => {
+    const current = await readPersistedIndex();
+    if (current.some((e) => e.a === entry.a)) return;
+    await persistIndex([...current, entry]);
+  });
 }
 
 /** Remove exactly one address from the persisted index, touching nothing else. */
-async function persistIndexRemoving(addr: string): Promise<void> {
-  const current = await readPersistedIndex();
-  await persistIndex(current.filter((e) => e.a !== addr));
+function persistIndexRemoving(addr: string): Promise<void> {
+  return indexStep(async () => {
+    const current = await readPersistedIndex();
+    await persistIndex(current.filter((e) => e.a !== addr));
+  });
 }
 
 async function persistIndex(entries: AccountEntry[]): Promise<void> {
@@ -223,6 +245,17 @@ export async function vaultAddAccount(privateKeyHex: string): Promise<string> {
   return addr;
 }
 
+/** Three tries: SecureStore can fail for a moment. */
+async function retry<T>(op: () => Promise<T>): Promise<T> {
+  for (let left = 2; ; left--) {
+    try {
+      return await op();
+    } catch (e) {
+      if (left === 0) throw e;
+    }
+  }
+}
+
 /**
  * Permanently remove one account's key material and index entry.
  *
@@ -231,37 +264,50 @@ export async function vaultAddAccount(privateKeyHex: string): Promise<string> {
  * entry with no slot — visible, self-healing (`vaultListAccounts` drops it)
  * and purgeable. The reverse leaves an orphan slot holding private key
  * material that nothing can enumerate and no UI can ever remove.
+ *
+ * Throws when a key could not be deleted: the account then stays listed and can be
+ * removed again. It is deactivated even then.
  */
 export async function vaultRemoveAccount(addr: string): Promise<void> {
   await vaultMigrationsReady();
   if (!isValidAddress(addr)) return;
-  // mobile 0.62.0: the account's whole E2E identity (enc secret, KEM seed,
-  // archived rotated keys) goes with it — never before.
-  for (const k of [SS.rawFor(addr), SS.encFor(addr), SS.modeFor(addr), ...e2eKeysFor(addr)]) {
-    await SecureStore.deleteItemAsync(k).catch(() => {});
+  // Its whole E2E identity too (enc secret, KEM seed, archived rotated keys).
+  let failed: unknown;
+  for (const k of [SS.encFor(addr), ...e2eKeysFor(addr)]) {
+    await retry(() => SecureStore.deleteItemAsync(k)).catch((e) => { failed ??= e; });
   }
   // Retire the legacy anchor too if it belonged to this account, otherwise it
   // would resurrect the account on the next recovery scan.
-  const legacy = await SecureStore.getItemAsync(VAULT_RAW_KEY).catch(() => null);
+  const legacy = await retry(() => SecureStore.getItemAsync(VAULT_RAW_KEY))
+    .catch((e) => { failed ??= e; return null; });
   if (legacy) {
     try {
       if ((await WalletSigner.fromHex(legacy)).address === addr) {
         for (const k of [VAULT_RAW_KEY, VAULT_ENCRYPTED_KEY, VAULT_MODE_KEY]) {
-          await SecureStore.deleteItemAsync(k).catch(() => {});
+          await retry(() => SecureStore.deleteItemAsync(k)).catch((e) => { failed ??= e; });
         }
       }
     } catch {
       /* unparsable legacy key — leave it, it cannot resurrect anything */
     }
   }
+  // The wallet key last, and only when nothing else is left: an account without
+  // it is not listed, so what stayed could never be removed.
+  if (!failed) {
+    await retry(() => SecureStore.deleteItemAsync(SS.rawFor(addr))).catch((e) => { failed ??= e; });
+  }
   // Remove from the PERSISTED set, not from the probed one — otherwise
   // removing account A also drops any account whose slot read null just then.
-  await persistIndexRemoving(addr);
+  if (!failed) {
+    await SecureStore.deleteItemAsync(SS.modeFor(addr)).catch(() => {}); // not a secret
+    await persistIndexRemoving(addr);
+  }
   if (activeAddress === addr) {
     cachedSigner = null;
     activeAddress = null;
     await SecureStore.deleteItemAsync(SS.active).catch(() => {});
   }
+  if (failed) throw failed;
 }
 
 /**
@@ -409,8 +455,6 @@ export async function vaultStore(privateKeyHex: string): Promise<string> {
  * The raw key is deleted after successful encryption.
  */
 
-
-
 /**
  * Generate a new random wallet in the vault (raw mode).
  * Returns the derived public address.
@@ -464,51 +508,6 @@ export async function vaultExportKey(): Promise<string | null> {
   // storage holds the hex, so we need the PIN to decrypt it.
   // Return null here — caller must unlock via PIN first.
   return null;
-}
-
-/** Wipe the wallet from memory and all storage. */
-export async function vaultWipe(): Promise<void> {
-  cachedSigner = null;
-  activeAddress = null;
-
-  // Wipe EVERY account, not just the legacy slots. Deleting only those left
-  // each `ogmara.vault.private_key.<addr>` in place while `vaultInit` prefers
-  // `SS.active` → so a "disconnected" device restored the wallet, with a full
-  // spending signer, on the next launch. Key retention after an explicit
-  // sign-out is the worst possible failure for this function.
-  //
-  // Enumerate from the index UNION rather than the probed list: an account
-  // whose slot happens to read null right now must still have its slot
-  // deleted, or it survives the wipe.
-  try {
-    const primary = parseIndex(await AsyncStorage.getItem(AS.primaryIndex).catch(() => null));
-    const mirror = parseMirror(await SecureStore.getItemAsync(SS.mirror).catch(() => null));
-    const allKeys = await AsyncStorage.getAllKeys().catch(() => [] as string[]);
-    // Include the recorded active account. A freshly added account may have no
-    // scoped preference keys yet and, if `persistIndex` had failed, no index
-    // entry either — leaving `SS.active` as the only reference to its slot.
-    const activeRecorded = await SecureStore.getItemAsync(SS.active).catch(() => null);
-    const scanned = parseAddressesFromScopedKeys(allKeys);
-    if (activeRecorded && isValidAddress(activeRecorded)) scanned.push(activeRecorded);
-    // NOT capped: a wipe must reach every account, including any beyond the
-    // display cap.
-    const every = mergeIndexes(primary, mirror, scanned);
-    for (const e of every) {
-      for (const k of [SS.rawFor(e.a), SS.encFor(e.a), SS.modeFor(e.a), ...e2eKeysFor(e.a)]) {
-        await SecureStore.deleteItemAsync(k).catch(() => {});
-      }
-    }
-  } catch {
-    /* fall through — the legacy and index deletions below still run */
-  }
-
-  for (const k of [VAULT_RAW_KEY, VAULT_ENCRYPTED_KEY, VAULT_MODE_KEY, SS.mirror, SS.active]) {
-    await SecureStore.deleteItemAsync(k).catch(() => {});
-  }
-  // The device-global E2E identity retained by the migration must go too —
-  // it unwraps every envelope ever wrapped to it.
-  await SecureStore.deleteItemAsync('ogmara.e2e.enc_private_key').catch(() => {});
-  await AsyncStorage.removeItem(AS.primaryIndex).catch(() => {});
 }
 
 /**

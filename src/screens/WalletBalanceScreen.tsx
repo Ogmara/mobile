@@ -24,7 +24,7 @@ import { useApi } from '../hooks/useApi';
 import { fetchAccountData, formatTokenAmount, fetchAssetMeta } from '../lib/klever';
 import { loadRegistrationCost, isWalletRegistered } from '../lib/registration';
 import { sendTransfer, registerUser, getExplorerTxUrl, getExplorerAddressUrl, getExplorerStakingUrl } from '../lib/kleverTx';
-import { vaultExportKey } from '../lib/vault';
+import { vaultExportKeyFor } from '../lib/vault';
 import { loadPrices, loadForex, fiatValue, formatFiat, SUPPORTED_CURRENCIES, type Currency, type TokenPrice } from '../lib/prices';
 import { fetchRecentTransactions, type TxSummary } from '../lib/txHistory';
 import { getSetting, setSetting } from '../lib/settings';
@@ -76,7 +76,7 @@ function darken(hex: string, amount: number): string {
 export default function WalletBalanceScreen() {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const { address, signer, setWallet } = useConnection();
+  const { address, signer, disconnectWallet } = useConnection();
   const navigation = useNavigation<NativeStackNavigationProp<MoreStackParamList>>();
 
   // A failed load throws (AccountLoadError): `error` is shown, never an empty token list.
@@ -221,7 +221,7 @@ export default function WalletBalanceScreen() {
         style: 'destructive',
         onPress: async () => {
           try {
-            const key = await vaultExportKey();
+            const key = await vaultExportKeyFor(address ?? '');
             if (!key) { showAlert(t('error_generic'), 'Could not export key.'); return; }
             showAlert(t('wallet_export_key'), key, [
               { text: t('wallet_copy_address'), onPress: () => Clipboard.setStringAsync(key) },
@@ -233,14 +233,17 @@ export default function WalletBalanceScreen() {
         },
       },
     ]);
-  }, [t]);
-
+  }, [address, t]);
   const handleDisconnect = useCallback(() => {
     showAlert(t('wallet_disconnect'), t('wallet_disconnect_confirm'), [
       { text: t('cancel'), style: 'cancel' },
-      { text: t('wallet_disconnect'), style: 'destructive', onPress: () => { setManageOpen(false); setWallet(null); } },
+      { text: t('wallet_disconnect'), style: 'destructive', onPress: () => {
+        setManageOpen(false);
+        disconnectWallet(address ?? '').catch((e) =>
+          showAlert(t('wallet_disconnect'), e instanceof Error ? e.message.slice(0, 200) : ''));
+      } },
     ]);
-  }, [setWallet, t]);
+  }, [disconnectWallet, address, t]);
 
   if (!address) {
     return (

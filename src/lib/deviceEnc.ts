@@ -452,6 +452,13 @@ export async function ensureDeviceEncBinding(): Promise<void> {
   return p;
 }
 
+/** {@link ensureDeviceEncBinding} on the node just connected to: a run still going belongs to the previous one. */
+export async function rebindDeviceEnc(): Promise<void> {
+  const running = bindingInflight.get(walletAddress() ?? '');
+  if (running) await running.catch(() => {});
+  return ensureDeviceEncBinding();
+}
+
 async function ensureDeviceEncBindingFor(wallet: string, afterRotation = false): Promise<void> {
   const client = getCryptoClient();
   if (!client) return;

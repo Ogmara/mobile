@@ -4,8 +4,8 @@
  * There is NO hardcoded seed node. The bootstrap seed comes from on-chain SC
  * discovery (`discoverNodesViaSc` → getActiveNodes/getNodeMetadata on the Klever
  * KApp), unioned with peers advertised by the current node and the user's
- * previously-used nodes. `bootstrapNodeSelection()` lands the best-ping node on a
- * fresh install before any data fetch. Mirrors desktop `src/lib/api.ts`.
+ * previously-used nodes. `findBestNode()` finds the best-ping node; nodeSession.ts
+ * decides which node the app uses. Mirrors desktop `src/lib/api.ts`.
  */
 
 import {
@@ -17,7 +17,8 @@ import {
   type ScNetwork,
 } from '@ogmara/sdk';
 import { getSetting, setSetting } from './settings';
-import { getKleverNetwork } from './klever';
+import { getKleverNetwork, getKnownKleverNetwork } from './klever';
+import { isOtherNetwork, nodesOfNetwork, parseNodeNetworks } from './networkChoice';
 
 let client: OgmaraClient | null = null;
 
@@ -97,13 +98,6 @@ export async function removeKnownNode(url: string): Promise<void> {
   if (next.length !== known.length) await setSetting('knownNodes', JSON.stringify(next));
 }
 
-/** Switch to a different node URL (records it as a known node). */
-export async function switchNode(nodeUrl: string): Promise<void> {
-  await setSetting('nodeUrl', nodeUrl);
-  await recordKnownNode(nodeUrl);
-  resetClient();
-}
-
 // ── Discovery ──────────────────────────────────────────────────────────
 
 /** Drop SC-registered nodes whose last on-chain anchor is older than this. A node
@@ -120,6 +114,9 @@ const SC_MAX_ANCHOR_AGE_SECS = 7 * 24 * 60 * 60;
  *     derived HTTPS endpoint). The decentralized seed that replaced the dead hardcoded
  *     `DEFAULT_NODE_URL`. Best-effort: a Klever RPC hiccup just yields no SC seeds.
  *  3. known nodes — every URL the user has switched to before.
+ *
+ * Nodes of the other Klever network are left out (0.64.0): the known nodes outlive
+ * a network change, and a node still connected from before advertises its own peers.
  *
  * `allowPrivateHosts` is enabled so a user can connect to their own L2 node on the LAN.
  */
@@ -152,7 +149,7 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
   );
 
   // Hostname-level dedup: keep the current URL, else the lowest ping per host.
-  const merged = [...discovered, ...extraPings];
+  const merged = await onThisNetwork([...discovered, ...extraPings], currentUrl, new Set(extras));
   const byHost = new Map<string, NodeWithPing>();
   for (const n of merged) {
     let host: string;
@@ -172,21 +169,55 @@ export async function getAvailableNodes(): Promise<NodeWithPing[]> {
   });
 }
 
-export type BootstrapReason = 'saved' | 'best-ping' | 'no-candidates';
-export interface BootstrapResult { chosen: string; reason: BootstrapReason }
+/** Only the nodes of the configured network, by what their `/health` names now or named last. */
+async function onThisNetwork(
+  nodes: NodeWithPing[], currentUrl: string, ownSources: ReadonlySet<string>,
+): Promise<NodeWithPing[]> {
+  const network = await getKleverNetwork();
+  const reported = new Map<string, unknown>();
+  const urls = new Set(nodes.filter((n) => n.ping !== Infinity).map((n) => n.url));
+  await Promise.all([...urls].map(async (url) => {
+    try {
+      reported.set(url, (await new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health()).network);
+    } catch {
+      /* went away since the ping: its last report counts */
+    }
+  }));
+  const last = parseNodeNetworks(await getSetting('nodeNetworks').catch(() => null));
+  const r = nodesOfNetwork(nodes, reported, last, network);
+  await setSetting('nodeNetworks', JSON.stringify(r.networks)).catch(() => {});
+  if (!isOtherNetwork(r.networks[currentUrl], network)) return r.nodes;
+  // The current node is on the other network, so the peers only it told us about are too.
+  return r.nodes.filter((n) => n.ping !== Infinity || ownSources.has(n.url));
+}
 
 /**
- * Pick a node on cold boot when none is saved (or the saved one is unreachable):
- * discover candidates (SC registry + peers + known) and land on the lowest finite
- * ping, persisting it. Must run BEFORE any data fetch on a fresh install.
+ * The reachable node of the configured network with the lowest ping (SC registry,
+ * peers, known nodes), or null. Nothing is saved here: nodeSession.ts decides.
  */
-export async function bootstrapNodeSelection(): Promise<BootstrapResult> {
-  const candidates = await getAvailableNodes().catch(() => [] as NodeWithPing[]);
-  const reachable = candidates.filter((c) => c.ping !== Infinity);
-  if (reachable.length > 0) {
-    const best = reachable[0].url; // already sorted by ping
-    await switchNode(best);
-    return { chosen: best, reason: 'best-ping' };
-  }
-  return { chosen: await getCurrentNodeUrl(), reason: 'no-candidates' };
+export async function findBestNode(): Promise<string | null> {
+  const best = (await getAvailableNodes())[0]; // already sorted by ping
+  return best && best.ping !== Infinity ? best.url : null;
+}
+
+/** The saved node, '' when there is none or it last named another network. */
+export async function savedNodeUrl(): Promise<string> {
+  const url = await getCurrentNodeUrl();
+  const last = parseNodeNetworks(await getSetting('nodeNetworks').catch(() => null))[url];
+  const ours = await getKnownKleverNetwork();
+  return ours !== null && isOtherNetwork(last, ours) ? '' : url;
+}
+
+/**
+ * Save the node in use ('' = none). Skipped while the network is not known: a
+ * saved node marks an install as used before, which would turn a new install
+ * into a testnet one for good (networkChoice.ts).
+ */
+export async function saveNode(url: string, pinned?: boolean): Promise<void> {
+  resetClient();
+  if ((await getKnownKleverNetwork()) === null) return;
+  await setSetting('nodeUrl', url);
+  if (pinned !== undefined) await setSetting('nodePinned', pinned ? '1' : '');
+  resetClient(); // again: one created meanwhile still has the old node
+  await recordKnownNode(url);
 }

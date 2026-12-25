@@ -5,27 +5,28 @@
  * to query on-chain data. URL is configurable via settings.
  *
  * Per memory: never hardcode URLs, always user-configured.
- * Default: testnet (per testnet-first development rule).
+ * Default for a new install: mainnet (networkChoice.ts).
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createNetworkChoice } from './networkChoice';
 
 export type KleverNetwork = 'testnet' | 'mainnet';
-
-const NETWORK_KEY = 'ogmara.klever_network';
 
 const API_URLS: Record<KleverNetwork, string> = {
   testnet: 'https://api.testnet.klever.org',
   mainnet: 'https://api.mainnet.klever.org',
 };
 
-/** The saved network, or null when the storage read FAILED (not the same as "never set"). */
-async function readSavedNetwork(): Promise<KleverNetwork | null> {
-  try {
-    return (await AsyncStorage.getItem(NETWORK_KEY)) === 'mainnet' ? 'mainnet' : 'testnet';
-  } catch {
-    return null;
-  }
+const choice = createNetworkChoice({
+  getItem: (k) => AsyncStorage.getItem(k),
+  setItem: (k, v) => AsyncStorage.setItem(k, v),
+  noWallet: async () => (await import('./vault')).vaultDefinitelyEmpty(),
+});
+
+/** The saved network, or null when the storage FAILED (not the same as "never set"). */
+function readSavedNetwork(): Promise<KleverNetwork | null> {
+  return choice.read().catch(() => null);
 }
 
 /** The saved Klever network (what the next app start will use). */
@@ -47,7 +48,10 @@ let sessionNetwork: Promise<KleverNetwork> | null = null;
  * retried on the next (0.62.1).
  */
 export function getKleverNetwork(): Promise<KleverNetwork> {
-  if (sessionNetwork) return sessionNetwork;
+  if (sessionNetwork) {
+    choice.settle();
+    return sessionNetwork;
+  }
   const p = readSavedNetwork().then((n) => {
     if (n === null) {
       if (sessionNetwork === p) sessionNetwork = null;
@@ -72,7 +76,7 @@ export async function getKnownKleverNetwork(): Promise<KleverNetwork | null> {
 
 /** Save the Klever network (testnet or mainnet); it applies on the next app start. */
 export async function setKleverNetwork(network: KleverNetwork): Promise<void> {
-  await AsyncStorage.setItem(NETWORK_KEY, network);
+  await choice.save(network);
 }
 
 /** Get the Klever API base URL for the current network. */

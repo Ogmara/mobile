@@ -381,7 +381,7 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
   // applies a result whose tag matches the CURRENT channel AND node,
   // closing that race without needing a Solid-style `.loading` guard.
   // `nodeUrl` matters here specifically because `ConnectionContext.tsx`'s
-  // `maybeOptimizeNode()` can switch nodes automatically (no user action)
+  // `nodeSession.ts` can switch nodes automatically (no user action)
   // once per launch — without it, a slower fetch against the OLD node could
   // resolve after the switch and get applied because `channelId` alone
   // still matched, persisting a DIFFERENT node's channel history (channel

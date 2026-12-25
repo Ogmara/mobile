@@ -2,7 +2,7 @@
  * Debug Screen — in-app log viewer for testing and diagnostics.
  *
  * Shows captured debug logs with timestamps and levels.
- * Accessible from Settings → About → Debug Logs.
+ * Hidden: opened by ten quick taps on the version in Settings.
  */
 
 import React, { useState, useCallback } from 'react';
@@ -19,7 +19,8 @@ import { useTheme, spacing, fontSize, radius } from '../theme';
 import { useConnection } from '../context/ConnectionContext';
 import { getDebugLogs, clearDebugLogs, formatLogEntry, isDebugEnabled, setDebugEnabled } from '../lib/debug';
 import { getVaultDiagnostics } from '../lib/vaultMigration';
-import { getSavedKleverNetwork, setKleverNetwork, type KleverNetwork } from '../lib/klever';
+import Constants from 'expo-constants';
+import { getKleverNetwork, getSavedKleverNetwork, setKleverNetwork, type KleverNetwork } from '../lib/klever';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 
@@ -40,12 +41,12 @@ export default function DebugScreen() {
     setKleverNet(net);
     showAlert(
       'Restart required',
-      'Close and reopen the app to switch the network. Then pick a node on that network (Settings → Node) if the current one is on the other.',
+      'Close and reopen the app to switch the network. It then looks for a node on that network.',
     );
   };
   const [logs, setLogs] = useState(getDebugLogs());
   const [debugOn, setDebugOn] = useState(isDebugEnabled());
-  const [kleverNet, setKleverNet] = useState<KleverNetwork>('testnet');
+  const [kleverNet, setKleverNet] = useState<KleverNetwork | null>(null);
 
   // Load current network on mount
   React.useEffect(() => {
@@ -71,7 +72,8 @@ export default function DebugScreen() {
     const diag = await getVaultDiagnostics().catch(() => ({}));
     const report = [
       `Ogmara Debug Report`,
-      `Version: 0.7.4`,
+      `Version: ${Constants.expoConfig?.version ?? 'unknown'}`,
+      `Network: ${await getKleverNetwork()}`,
       `Status: ${status}`,
       `Peers: ${peers}`,
       `Wallet: ${address ? address.slice(0, 16) + '...' : 'none'}`,

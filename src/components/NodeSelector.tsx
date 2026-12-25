@@ -18,10 +18,12 @@ import {
   Modal,
 } from 'react-native';
 import KeyboardAwareView from './KeyboardAwareView';
-import { pingNode } from '@ogmara/sdk';
+import { OgmaraClient, pingNode } from '@ogmara/sdk';
 import { useTranslation } from 'react-i18next';
 import { useTheme, spacing, fontSize, radius } from '../theme';
-import { getAvailableNodes, getCurrentNodeUrl } from '../lib/api';
+import { getAvailableNodes, getCurrentNodeUrl, removeKnownNode } from '../lib/api';
+import { getKleverNetwork } from '../lib/klever';
+import { isOtherNetwork } from '../lib/networkChoice';
 import { useConnection } from '../context/ConnectionContext';
 import type { NodeWithPing } from '@ogmara/sdk';
 import AnchorBadge from './AnchorBadge';
@@ -67,9 +69,12 @@ export default function NodeSelector({ visible, onClose }: Props) {
 
   const handleSelect = async (url: string) => {
     // Live switch through the connection manager (recreates the client, re-binds
-    // device keys, persists the node + network). pin=true: an explicit user choice
-    // the auto best-ping optimizer must not override. No app restart needed.
-    await connectToNode(url, true);
+    // device keys, persists the node). An explicit user choice, which the
+    // automatic best-ping choice never overrides. No app restart needed.
+    if (!(await connectToNode(url))) {
+      await refresh(); // it is on the other network: gone from the new list
+      return;
+    }
     setCurrentUrl(url);
     onClose();
   };
@@ -83,8 +88,14 @@ export default function NodeSelector({ visible, onClose }: Props) {
     url = url.replace(/\/api\/?$/, '');
 
     try {
-      const ping = await pingNode(url);
+      const ping = await pingNode(url, 5000, { allowPrivateHosts: true });
       if (ping < Infinity) {
+        const { network } = await new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health();
+        const ours = await getKleverNetwork();
+        if (isOtherNetwork(network, ours)) {
+          setAddError(t('node_other_network', { node: network, app: ours }));
+          return;
+        }
         await handleSelect(url);
         setManualUrl('');
       } else {
@@ -111,6 +122,7 @@ export default function NodeSelector({ visible, onClose }: Props) {
           style: 'destructive',
           onPress: () => {
             setNodes((prev) => prev.filter((n) => n.url !== url));
+            void removeKnownNode(url).catch(() => {});
           },
         },
       ],

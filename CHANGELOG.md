@@ -5,6 +5,52 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.0] - 2026-12-25
+
+### Changed
+
+- **New installs start on mainnet.** An app that was already in use without a chosen
+  network was on testnet and stays there.
+- **The debug page is hidden.** Tap the version in Settings ten times in a row to open
+  it. It still holds the network switch and the logs.
+- The exported debug report names the real app version and the network.
+
+### Fixed
+
+- **"Disconnect" could delete every wallet on the device instead of the active one**
+  (since 0.47.0). After a normal start it did not know which account was active, and
+  then removed them all. It now removes only the account that was on screen when you
+  confirmed. Otherwise nothing is removed, and the app says so.
+- Only one wallet action (switch, add, remove, disconnect) runs at a time. A second one
+  started meanwhile could hit the wrong account.
+- When adding an account failed halfway, transactions and "Export key" could use the new
+  account while the old one was shown.
+- Switching accounts in the first moment after the start could mix two accounts until
+  the next switch or start. Wallet actions are refused until the wallet is loaded.
+- An account added while the list was being refreshed could be missing from the list.
+- When the phone's storage failed while a wallet was being removed, its key could stay on
+  the device and the wallet come back after a restart, although the app reported success.
+  Deleting is now tried again, and if it still fails the app says so.
+- After removing the last account, the app no longer keeps its signer in memory.
+- When the node changed while an account was being switched, created or imported, the
+  connection could go on signing as the previous account, or encryption stayed off
+  until a restart.
+- One failed check of the saved node could leave the app offline although the node works.
+- **After changing the network, the node list still showed nodes of the other one.**
+  Nodes that name another network are now left out. One that can't be reached and
+  never named its network can still be listed.
+- After changing the network, the app reconnected to the saved node of the old one and
+  showed it as connected, and could pick such a node automatically as the fastest. It
+  now looks for a node on the right network.
+- Adding a node by hand that is on the other network now says so instead of connecting.
+- A node of a private address with https can be added by hand.
+- Removing a node you had added from the list was forgotten when the list was refreshed.
+  (One listed on-chain or by another node still comes back.)
+- A node you picked while the app was still starting or searching could be replaced by
+  an automatically chosen one.
+- After an automatic change of node, this device's encryption key was not published on
+  the new one until the next start, so others could not encrypt to it there.
+
 ## [0.63.2] - 2026-12-25
 
 ### Fixed

@@ -57,11 +57,15 @@ import RecoveryCodeSection from '../components/RecoveryCodeSection';
 import { e2eSelfCheck } from '../lib/dmCrypto';
 import Constants from 'expo-constants';
 import { showAlert } from '../components/AlertHost';
+import { createTapCounter } from '../lib/networkChoice';
 
 /** Real installed version, from app.json via the native build. A hardcoded
  *  string here had drifted to 0.11.1 while the app was at 0.34.0, which made
  *  a stale install impossible to spot from inside the app. */
 const APP_VERSION: string = Constants.expoConfig?.version ?? 'unknown';
+
+/** Quick taps on the version row (one Settings screen exists at a time). */
+const tapVersion = createTapCounter();
 
 /** Self-check line: how the recently unwrapped channel keys were wrapped (0 = classic, 1 = hybrid). */
 function algLine(algs: unknown): string {
@@ -943,20 +947,16 @@ export default function SettingsScreen() {
         {t('settings_about')}
       </Text>
       <View style={[styles.card, { backgroundColor: colors.bgSecondary }]}>
-        <View style={styles.row}>
+        {/* Ten quick taps open the debug page (network switch, logs); nothing else hints at it. */}
+        <TouchableOpacity
+          style={styles.row}
+          activeOpacity={1}
+          onPress={() => { if (tapVersion()) navigation.navigate('DebugLogs'); }}
+        >
           <Text style={[styles.rowText, { color: colors.textPrimary }]}>
             {t('settings_version')}
           </Text>
           <Text style={{ color: colors.textSecondary }}>{APP_VERSION}</Text>
-        </View>
-        <TouchableOpacity
-          style={styles.row}
-          onPress={() => navigation.navigate('DebugLogs')}
-        >
-          <Text style={[styles.rowText, { color: colors.textPrimary }]}>
-            Debug Logs
-          </Text>
-          <Text style={{ color: colors.textSecondary }}>{'\u203A'}</Text>
         </TouchableOpacity>
       </View>
     </ScrollView>

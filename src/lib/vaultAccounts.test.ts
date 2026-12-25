@@ -158,7 +158,7 @@ test('a cap sheds unconfirmed candidates, never real accounts', () => {
 });
 
 test('merge is not itself capped — a wipe must be able to reach every account', () => {
-  // `vaultWipe` enumerates through mergeIndexes. Capping inside it would leave
+  // The index is persisted from mergeIndexes. Capping inside it would leave
   // key material for accounts past the limit that nothing could ever remove.
   const many = Array.from({ length: MAX_ACCOUNTS + 5 }, (_, i) =>
     entry(i % 2 ? A : B, { added: i + 1 }));

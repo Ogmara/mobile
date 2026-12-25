@@ -75,15 +75,16 @@ import { e2elog } from './e2eDebug';
 import { createV2Engine, type V2ActionResult, type V2Status } from './keyVaultV2Core';
 import { confirmV2AbsentOnPeers } from './keyVaultV2Peers';
 import { nodePqState } from './pqNode';
+import { getKnownKleverNetwork } from './klever';
+import { loadSeen, storeSeen } from './vaultMarkerStore';
+import {
+  MARKER_SEEN, MARKER_V2_CODE_INVALID, MARKER_V2_NUDGE, MARKER_V2_RECOVERY, MARKER_V2_SEEN,
+} from './vaultMarkers';
 import { showAlert } from '../components/AlertHost';
 import i18n from '../i18n/init';
 
 export type { BackupNowResult, RestoreNowResult, VaultStatus, PublishOutcome, BackupPauseReason, PruneLevel, PrunePlan };
 export type { V2ActionResult, V2Status, AccountStamp };
-
-/** Per-wallet "this device has opened or published this wallet's vault" marker.
- *  Lives under `<base>::<wallet>`, so `wipeWalletScope` (sign-out) removes it. */
-const KEYVAULT_SEEN = 'ogmara.keyVaultSeen';
 
 // Per-wallet backup-key cache: never hands one wallet's key (cached OR still
 // being derived) to another wallet's caller; `clear()` invalidates in-flight
@@ -149,16 +150,12 @@ const isEmptyKeyring = (kr: VaultKeyring): boolean =>
 
 /** `null` on a storage error: the restore stays retryable instead of guessing "empty". */
 async function seenMarker(wallet: string): Promise<boolean | null> {
-  try {
-    return (await scopedGetForStrict(wallet, KEYVAULT_SEEN)) === wallet;
-  } catch {
-    return null;
-  }
+  return loadSeen(MARKER_SEEN, wallet);
 }
 
 /** Explicit-address write: lands in `wallet`'s namespace even if a switch follows. */
 function markSeen(wallet: string): void {
-  void scopedSetFor(wallet, KEYVAULT_SEEN, wallet);
+  void storeSeen(MARKER_SEEN, wallet);
 }
 
 const listeners = new Set<() => void>();
@@ -168,19 +165,14 @@ function notify(): void {
   }
 }
 
-// --- vault v2 markers (per wallet, `<base>::<wallet>`: sign-out wipes them) ---
-
-const KV2_SEEN = 'ogmara.keyVaultV2Seen';
-const KV2_RECOVERY_SLOT = 'ogmara.keyVaultV2RecoverySlot';
-/** '' = never migrated, 'pending' = show the recovery-code nudge, 'done' = dismissed. */
-const KV2_NUDGE = 'ogmara.keyVaultV2Nudge';
-/**
- * '1' = our recovery code's slot vanished from the v2 header and the user has
- * not dismissed the notice yet. Persisted (spec audit W1): the engine clears
- * its own marker when it detects this, so a session-only flag was lost on a
- * restart or switch before the user opened Settings.
- */
-const KV2_CODE_INVALID = 'ogmara.keyVaultV2CodeInvalid';
+// --- vault v2 markers (per wallet and network, vaultMarkers.ts: sign-out wipes them) ---
+//
+// MARKER_V2_NUDGE: '' = never migrated, 'pending' = show the recovery-code
+// nudge, 'done' = dismissed. MARKER_V2_CODE_INVALID: '1' = our recovery code's
+// slot vanished from the v2 header and the user has not dismissed the notice
+// yet. Persisted (spec audit W1): the engine clears its own marker when it
+// detects this, so a session-only flag was lost on a restart or switch before
+// the user opened Settings.
 
 interface V2Markers { seen: boolean; recovery: string | null; nudge: string; codeInvalid: boolean }
 /** Loaded per wallet before any v2 entry point; a wallet not loaded reads as "can't tell". */
@@ -193,15 +185,17 @@ async function loadV2Markers(wallet: string | null): Promise<void> {
   // cache with the old account's markers (audit N1).
   const gen = getScopeGeneration();
   try {
-    const [seen, recovery, nudge, codeInvalid] = await Promise.all([
-      scopedGetForStrict(wallet, KV2_SEEN),
-      scopedGetForStrict(wallet, KV2_RECOVERY_SLOT),
-      scopedGetForStrict(wallet, KV2_NUDGE),
-      scopedGetForStrict(wallet, KV2_CODE_INVALID),
+    const seen = await loadSeen(MARKER_V2_SEEN, wallet); // takes over the older rows first
+    const net = await getKnownKleverNetwork();
+    if (seen === null || !net) return; // can't tell: retried on the next entry point
+    const [recovery, nudge, codeInvalid] = await Promise.all([
+      scopedGetForStrict(wallet, `${MARKER_V2_RECOVERY}.${net}`),
+      scopedGetForStrict(wallet, `${MARKER_V2_NUDGE}.${net}`),
+      scopedGetForStrict(wallet, `${MARKER_V2_CODE_INVALID}.${net}`),
     ]);
     if (gen !== getScopeGeneration()) return;
     if (!v2Markers.has(wallet)) {
-      v2Markers.set(wallet, { seen: seen === wallet, recovery: recovery || null, nudge: nudge ?? '', codeInvalid: codeInvalid === '1' });
+      v2Markers.set(wallet, { seen, recovery: recovery || null, nudge: nudge ?? '', codeInvalid: codeInvalid === '1' });
     }
   } catch {
     /* stays unloaded: retried on the next entry point */
@@ -213,16 +207,23 @@ async function loadV2Markers(wallet: string | null): Promise<void> {
  * `wallet` is the active account: a late write for a signed-out / removed
  * account would leave `::<addr>` entries behind (spec audit N7).
  */
-function setV2Marker(wallet: string, field: keyof V2Markers, base: string, value: string): void {
+function setV2Marker(
+  wallet: string, field: Exclude<keyof V2Markers, 'seen'>,
+  base: typeof MARKER_V2_RECOVERY | typeof MARKER_V2_NUDGE | typeof MARKER_V2_CODE_INVALID, value: string,
+): void {
   if (walletAddress() !== wallet) return;
   const m = v2Markers.get(wallet);
   if (m) {
-    if (field === 'seen') m.seen = value === wallet;
-    else if (field === 'recovery') m.recovery = value || null;
+    if (field === 'recovery') m.recovery = value || null;
     else if (field === 'codeInvalid') m.codeInvalid = value === '1';
     else m.nudge = value;
   }
-  void scopedSetFor(wallet, base, value).catch(() => undefined);
+  const gen = getScopeGeneration();
+  void getKnownKleverNetwork().then((net) => {
+    // Re-checked: the network read may resolve after a sign-out wiped the rows.
+    if (net && gen === getScopeGeneration()) return scopedSetFor(wallet, `${base}.${net}`, value);
+    return undefined;
+  }).catch(() => undefined);
 }
 
 const v2Account = { currentWallet: walletAddress, generation: getScopeGeneration };
@@ -262,14 +263,18 @@ const v2 = createV2Engine({
   snapshot: currentKeyring,
   seenMarker: (wallet) => v2Markers.get(wallet)?.seen ?? null,
   markSeen: (wallet) => {
-    if (v2Markers.get(wallet)?.seen !== true) setV2Marker(wallet, 'seen', KV2_SEEN, wallet);
+    if (walletAddress() !== wallet) return; // as in setV2Marker (spec audit N7)
+    const m = v2Markers.get(wallet);
+    if (m?.seen === true) return;
+    if (m) m.seen = true;
+    void storeSeen(MARKER_V2_SEEN, wallet);
   },
   recoveryMarker: (wallet) => v2Markers.get(wallet)?.recovery ?? null,
-  setRecoveryMarker: (wallet, idHex) => setV2Marker(wallet, 'recovery', KV2_RECOVERY_SLOT, idHex ?? ''),
+  setRecoveryMarker: (wallet, idHex) => setV2Marker(wallet, 'recovery', MARKER_V2_RECOVERY, idHex ?? ''),
   onRecoveryCodeInvalid: (wallet) => {
     if (walletAddress() !== wallet) return;
     const first = v2Markers.get(wallet)?.codeInvalid !== true;
-    setV2Marker(wallet, 'codeInvalid', KV2_CODE_INVALID, '1');
+    setV2Marker(wallet, 'codeInvalid', MARKER_V2_CODE_INVALID, '1');
     notify();
     // Never silently (clients §8.5.1): tell the user now, wherever they are;
     // the notice also stays in Settings until dismissed.
@@ -279,7 +284,7 @@ const v2 = createV2Engine({
   requestPublish: () => controller.scheduleBackup(),
   onMigrated: (wallet) => {
     // Only a wallet whose markers are loaded, so a stored 'done' is never overwritten.
-    if (v2Markers.get(wallet)?.nudge === '') setV2Marker(wallet, 'nudge', KV2_NUDGE, 'pending');
+    if (v2Markers.get(wallet)?.nudge === '') setV2Marker(wallet, 'nudge', MARKER_V2_NUDGE, 'pending');
   },
   onStateChange: notify,
   now: Date.now,
@@ -470,7 +475,7 @@ export async function createKeyVaultRecoveryCode(codeBytes: Uint8Array, confirmU
   const w = walletAddress(); // the account this call is for (auditor N-1)
   await loadV2Markers(w);
   const out = await v2.createRecoveryCode(codeBytes, confirmUnverifiedMint);
-  if (out === 'done' && w) setV2Marker(w, 'codeInvalid', KV2_CODE_INVALID, '');
+  if (out === 'done' && w) setV2Marker(w, 'codeInvalid', MARKER_V2_CODE_INVALID, '');
   notify();
   return out;
 }
@@ -508,14 +513,14 @@ export function keyVaultRecoveryNudge(): boolean {
 /** Dismiss the nudge for good (also when the user follows it). */
 export function dismissKeyVaultRecoveryNudge(): void {
   const w = walletAddress();
-  if (w) setV2Marker(w, 'nudge', KV2_NUDGE, 'done');
+  if (w) setV2Marker(w, 'nudge', MARKER_V2_NUDGE, 'done');
   notify();
 }
 
 /** Dismiss the "recovery code no longer valid" notice. */
 export function dismissKeyVaultCodeNotice(): void {
   const w = walletAddress();
-  if (w) setV2Marker(w, 'codeInvalid', KV2_CODE_INVALID, '');
+  if (w) setV2Marker(w, 'codeInvalid', MARKER_V2_CODE_INVALID, '');
   notify();
 }
 

@@ -3,7 +3,8 @@
  * 0.88.0 `keyVaultV2Peers.ts`; clients §8.5.1 "Confirmation", D34).
  *
  * `n` = how many other nodes in the user's node history last reported
- * `key_vault_v2` in `/health` (persisted per URL in `kv2Nodes`; a node that
+ * `key_vault_v2` in `/health` ON THE CONFIGURED NETWORK (persisted per network
+ * and URL in `kv2Nodes`, a node of the other network never counts; one that
  * can't be reached now still counts and answers nothing). Only the user's
  * known-node history is asked (never node-advertised URLs), on the
  * CONFIGURED network, at most {@link MAX_PEERS}. Only a 404 whose body
@@ -15,9 +16,10 @@ import { getCurrentNodeUrl, getKnownNodes } from './api';
 import { getSigner } from './cryptoEnv';
 import { getKleverNetwork } from './klever';
 import type { PeerAnswer } from './keyVaultV2Core';
+import { lookOfFailure, surveyKv2Nodes } from './kv2Survey';
+import { noteKv2Node } from './vaultMarkers';
 
 const KV2_NODES_KEY = 'ogmara.kv2Nodes';
-const KV2_NODES_MAX = 64;
 const MAX_PEERS = 3;
 const PEER_TIMEOUT_MS = 10_000;
 /** Body cap for a peer's v2 answer: a 2 MiB vault as a JSON byte array, plus the header. */
@@ -60,22 +62,17 @@ async function readKv2(): Promise<Record<string, number>> {
 let kv2Chain: Promise<void> = Promise.resolve();
 
 /** Record what `url`'s `/health` said about `key_vault_v2` (install-scoped). */
-export function noteNodeVaultV2(url: string, health: Pick<Health, 'features'> | null): Promise<void> {
+export function noteNodeVaultV2(url: string, health: Pick<Health, 'features' | 'network'> | null): Promise<void> {
   const run = kv2Chain.then(() => noteNodeVaultV2Now(url, health));
   kv2Chain = run.catch(() => undefined);
   return run;
 }
 
-async function noteNodeVaultV2Now(url: string, health: Pick<Health, 'features'> | null): Promise<void> {
+async function noteNodeVaultV2Now(url: string, health: Pick<Health, 'features' | 'network'> | null): Promise<void> {
   if (!url || !health) return;
-  const key = norm(url);
   const has = Array.isArray(health.features) && health.features.includes('key_vault_v2');
-  const cur = await readKv2();
-  if (has) cur[key] = Date.now();
-  else if (key in cur) delete cur[key];
-  else return;
-  const entries = Object.entries(cur).sort((a, b) => b[1] - a[1]).slice(0, KV2_NODES_MAX);
-  await AsyncStorage.setItem(KV2_NODES_KEY, JSON.stringify(Object.fromEntries(entries)));
+  const next = noteKv2Node(await readKv2(), norm(url), health.network, has, Date.now());
+  if (next) await AsyncStorage.setItem(KV2_NODES_KEY, JSON.stringify(next));
 }
 
 /**
@@ -95,13 +92,17 @@ export async function peerClient(url: string, signer: WalletSigner): Promise<Ogm
   return c;
 }
 
-/** The other known nodes (history only, the current node excluded, one per host). */
-export async function otherKnownNodes(): Promise<string[]> {
-  const home = hostOf(await getCurrentNodeUrl());
+/**
+ * The other known nodes (history only, the current node excluded), one per
+ * host. The first-mint survey passes `norm`: it needs every URL (the first one
+ * of a host may be dead) and tells nodes apart by their `node_id`.
+ */
+export async function otherKnownNodes(key: (u: string) => string = hostOf): Promise<string[]> {
+  const home = key(await getCurrentNodeUrl());
   const seen = new Set<string>([home]);
   const out: string[] = [];
   for (const u of await getKnownNodes()) {
-    const h = hostOf(u);
+    const h = key(u);
     if (seen.has(h) || !/^https?:\/\//i.test(u)) continue;
     seen.add(h);
     out.push(u.replace(/\/+$/, ''));
@@ -143,27 +144,29 @@ async function askPeer(url: string, signer: WalletSigner): Promise<PeerAnswer> {
 
 /**
  * The D34 confirmation: refresh the feature record of the other known
- * nodes, then ask up to {@link MAX_PEERS} of those that reported `key_vault_v2`.
+ * nodes, then ask up to {@link MAX_PEERS} (plus as many second URLs) of those that reported `key_vault_v2`.
  */
 export async function confirmV2AbsentOnPeers(): Promise<{ n: number; answers: PeerAnswer[] }> {
-  const others = await otherKnownNodes();
-  const network = await getKleverNetwork();
-  await Promise.all(
-    others.slice(0, MAX_PEERS * 2).map(async (u) => {
-      try {
-        const h = await new OgmaraClient({ nodeUrl: u, timeout: PEER_TIMEOUT_MS, expectedNetwork: network }).health();
-        if (h.network !== network) return; // not one of ours: never counted
-        await noteNodeVaultV2(u, h);
-      } catch {
-        /* unreachable: its last report stands */
-      }
-    }),
-  );
-  const rec = await readKv2();
-  const kv2 = others.filter((u) => norm(u) in rec);
   const signer = getSigner();
-  const answers = await Promise.all(
-    kv2.slice(0, MAX_PEERS).map((u): Promise<PeerAnswer> => (signer ? askPeer(u, signer) : Promise.resolve({ kind: 'deny' }))),
-  );
-  return { n: kv2.length, answers };
+  return surveyKv2Nodes<PeerAnswer>(await otherKnownNodes(norm), MAX_PEERS, {
+    network: await getKleverNetwork(),
+    norm,
+    record: readKv2,
+    homeId: async () => (await new OgmaraClient({ nodeUrl: await getCurrentNodeUrl(), timeout: PEER_TIMEOUT_MS }).health()).node_id ?? null,
+    look: async (u) => {
+      let h: Health;
+      try {
+        h = await new OgmaraClient({ nodeUrl: u, timeout: PEER_TIMEOUT_MS }).health();
+      } catch (e) {
+        return lookOfFailure(e);
+      }
+      try {
+        await noteNodeVaultV2(u, h);
+        return { id: h.node_id ?? null };
+      } catch {
+        return 'unknown'; // it answered but could not be recorded (storage full)
+      }
+    },
+    ask: async (u) => (signer ? askPeer(u, signer) : { kind: 'deny' }),
+  });
 }

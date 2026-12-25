@@ -59,6 +59,17 @@ export function getKleverNetwork(): Promise<KleverNetwork> {
   return p;
 }
 
+/**
+ * {@link getKleverNetwork}, but null when the saved value could not be read
+ * (never the testnet fallback): for state recorded per network, where a guess
+ * would guard the wrong one.
+ */
+export async function getKnownKleverNetwork(): Promise<KleverNetwork | null> {
+  const p = getKleverNetwork();
+  const n = await p;
+  return sessionNetwork === p ? n : null;
+}
+
 /** Save the Klever network (testnet or mainnet); it applies on the next app start. */
 export async function setKleverNetwork(network: KleverNetwork): Promise<void> {
   await AsyncStorage.setItem(NETWORK_KEY, network);

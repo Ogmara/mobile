@@ -36,6 +36,7 @@ import { markUnreadBaselinePending } from '../lib/unreadBaseline';
 import { setCryptoEnv, setCryptoClient, clearCryptoEnv } from '../lib/cryptoEnv';
 import { setContractAddress } from '../lib/kleverTx';
 import { getKleverNetwork } from '../lib/klever';
+import { vaultMarkersReady } from '../lib/vaultMarkerStore';
 import { ensureDeviceEncBinding, wipeDeviceEncKey } from '../lib/deviceEnc';
 // Side-effect import: registers the key-vault backup/restore listeners (P3) into the
 // dm/channel crypto caches at app start.
@@ -248,6 +249,9 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       // BEFORE any wallet is restored or created this session. Doing it later
       // would let a freshly created wallet inherit the previous account's data.
       await runWalletScopeMigrationOnce();
+      // Key-vault markers became per network; the older rows belong to the
+      // network this session starts on.
+      await vaultMarkersReady();
       // NOTE: `displayName` is per-wallet, so it cannot be read until
       // `restoreWallet` has set the scope — it is loaded further down.
       let url = (await getSetting('nodeUrl').catch(() => null)) || '';

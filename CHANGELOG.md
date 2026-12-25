@@ -5,6 +5,24 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.3] - 2026-12-25
+
+### Changed
+
+- **The start chooses the node by latency first.** The app now remembers the nodes that
+  answered before, asks all of them at once and takes the fastest, usually within a tenth
+  of a second. Before, it waited for the full search (registry, node lists), which takes
+  seconds and meanwhile loaded everything from the node used last. The full search now runs
+  after the start.
+
+### Fixed
+
+- **A node you picked is no longer forgotten when it is unreachable once.** The app uses
+  another one meanwhile and goes back to yours when it answers again: after the start, when
+  you return to the app, or at the next start. A dead favourite costs a start
+  about 3 s when another remembered node answers.
+- A node removed from the list is no longer asked at the next start.
+
 ## [0.64.2] - 2026-12-25
 
 ### Fixed

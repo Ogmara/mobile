@@ -13,13 +13,18 @@ import {
   discoverAndPingNodes,
   discoverNodesViaSc,
   pingNode,
+  validateNodeUrl,
   type NodeWithPing,
   type ScNetwork,
 } from '@ogmara/sdk';
 import { getSetting, setSetting } from './settings';
 import { getKleverNetwork, getKnownKleverNetwork } from './klever';
 import { isOtherNetwork, nodesOfNetwork, parseNodeNetworks } from './networkChoice';
-import { FIRST_PING_TIMEOUT_MS, pingAgain, SEARCH_LIMIT_MS, SOURCE_LIMIT_MS, withLimit } from './nodeLatency';
+import {
+  FIRST_PING_TIMEOUT_MS, pingAgain, QUICK_LIMIT_MS, quickPick, rememberNodes, SEARCH_LIMIT_MS, SOURCE_LIMIT_MS,
+  startCandidates, withLimit,
+} from './nodeLatency';
+import { savedAfter, savedForStart, type SavedNode } from './nodeSession';
 import { pingOlderNodes, recentEndpoints } from './registryNodes';
 
 let client: OgmaraClient | null = null;
@@ -75,7 +80,11 @@ export async function newNodeClient(nodeUrl: string, timeout = 15000): Promise<O
 
 /** URLs the user has successfully switched to in the past. */
 export async function getKnownNodes(): Promise<string[]> {
-  const raw = await getSetting('knownNodes');
+  return urlList('knownNodes');
+}
+
+async function urlList(key: 'knownNodes' | 'fastNodes'): Promise<string[]> {
+  const raw = await getSetting(key);
   if (!raw) return [];
   try {
     const arr = JSON.parse(raw);
@@ -98,6 +107,10 @@ export async function removeKnownNode(url: string): Promise<void> {
   const known = await getKnownNodes();
   const next = known.filter((u) => u !== url);
   if (next.length !== known.length) await setSetting('knownNodes', JSON.stringify(next));
+  // Removed by the user: it must not come back as a remembered node or favourite.
+  const fast = await urlList('fastNodes');
+  if (fast.includes(url)) await setSetting('fastNodes', JSON.stringify(fast.filter((u) => u !== url)));
+  if ((await getSetting('favoriteNode')) === url) await setSetting('favoriteNode', '');
 }
 
 // ── Discovery ──────────────────────────────────────────────────────────
@@ -166,11 +179,35 @@ async function searchNodes(): Promise<NodeWithPing[]> {
   }
 
   // Sort: reachable first, then by latency.
-  return [...byHost.values()].sort((a, b) => {
+  const sorted = [...byHost.values()].sort((a, b) => {
     if (a.ping === Infinity && b.ping !== Infinity) return 1;
     if (a.ping !== Infinity && b.ping === Infinity) return -1;
     return a.ping - b.ping;
   });
+  const found = sorted.filter((n) => n.ping !== Infinity).map((n) => n.url);
+  if (found.length > 0) {
+    await setSetting('fastNodes', JSON.stringify(rememberNodes(found, await urlList('fastNodes')))).catch(() => {});
+  }
+  return sorted;
+}
+
+/**
+ * The fastest of the nodes remembered from earlier sessions, for a start that would
+ * use `saved`. Null when the user chose `saved`, or when none answers in time.
+ */
+export async function rememberedNode(saved: string): Promise<string | null> {
+  const network = await getKnownKleverNetwork();
+  const urls = startCandidates(saved, await urlList('fastNodes'), await getKnownNodes())
+    .filter((u) => validateNodeUrl(u, { allowPrivateHosts: true }));
+  const ask = (limitMs: number) => async (url: string) => {
+    const h = await new OgmaraClient({ nodeUrl: url, timeout: limitMs }).health();
+    return network !== null && !isOtherNetwork(h.network, network);
+  };
+  if ((await getSetting('nodePinned')) !== '1') return quickPick(urls, saved, ask(QUICK_LIMIT_MS));
+  // The user's favourite gets longer, and wins whatever its latency. The others are
+  // asked meanwhile, so a dead favourite costs one wait and not a search on top.
+  const others = quickPick(urls.filter((u) => u !== saved), '', ask(QUICK_LIMIT_MS));
+  return (await quickPick([saved], saved, ask(FIRST_PING_TIMEOUT_MS), FIRST_PING_TIMEOUT_MS)) ? null : others;
 }
 
 /** For the current node's peer list and the pings of its peers. */
@@ -208,20 +245,57 @@ async function onThisNetwork(
 }
 
 /**
- * The reachable node of the configured network with the lowest ping (SC registry,
- * peers, known nodes), or null. Nothing is saved here: nodeSession.ts decides.
+ * The user's favourite when it answers, else the reachable node of the configured
+ * network with the lowest ping (SC registry, peers, known nodes), or null. Nothing is saved here: nodeSession.ts decides.
  */
 export async function findBestNode(): Promise<string | null> {
-  const best = (await getAvailableNodes())[0]; // already sorted by ping
+  const search = getAvailableNodes();
+  const favorite = await missedFavorite('').catch(() => null);
+  if (favorite) return favorite;
+  const best = (await search)[0]; // already sorted by ping
   return best && best.ping !== Infinity ? best.url : null;
 }
 
-/** The saved node, '' when there is none or it last named another network. */
+async function readSavedNode(): Promise<SavedNode> {
+  return {
+    url: await getCurrentNodeUrl(),
+    pinned: (await getSetting('nodePinned')) === '1',
+    favorite: (await getSetting('favoriteNode')) || '',
+  };
+}
+
+async function writeSavedNode(n: SavedNode): Promise<void> {
+  await setSetting('favoriteNode', n.favorite);
+  await setSetting('nodeUrl', n.url);
+  await setSetting('nodePinned', n.pinned ? '1' : '');
+}
+
+/**
+ * The node to start with: the user's favourite, else the one used last; '' when
+ * there is none or it last named another network. A favourite the app had to leave
+ * is the saved node again from here on, as other modules read `nodeUrl`.
+ */
 export async function savedNodeUrl(): Promise<string> {
-  const url = await getCurrentNodeUrl();
-  const last = parseNodeNetworks(await getSetting('nodeNetworks').catch(() => null))[url];
+  const saved = await readSavedNode();
+  const last = parseNodeNetworks(await getSetting('nodeNetworks').catch(() => null));
   const ours = await getKnownKleverNetwork();
-  return ours !== null && isOtherNetwork(last, ours) ? '' : url;
+  const start = savedForStart(saved, (u) => ours !== null && isOtherNetwork(last[u], ours));
+  if (start.url && start.url !== saved.url) {
+    await writeSavedNode(start).catch(() => {});
+    resetClient();
+  }
+  return start.url;
+}
+
+/** The user's favourite when the app uses another node and it answers again, else null. */
+export async function missedFavorite(url: string): Promise<string | null> {
+  const s = await readSavedNode();
+  const favorite = s.favorite || (s.pinned ? s.url : '');
+  if (!favorite || favorite === url) return null;
+  const h = await withLimit(
+    new OgmaraClient({ nodeUrl: favorite, timeout: FIRST_PING_TIMEOUT_MS }).health(), FIRST_PING_TIMEOUT_MS, null,
+  );
+  return h !== null && !isOtherNetwork(h.network, await getKleverNetwork()) ? favorite : null;
 }
 
 /**
@@ -232,8 +306,7 @@ export async function savedNodeUrl(): Promise<string> {
 export async function saveNode(url: string, pinned?: boolean): Promise<void> {
   resetClient();
   if ((await getKnownKleverNetwork()) === null) return;
-  await setSetting('nodeUrl', url);
-  if (pinned !== undefined) await setSetting('nodePinned', pinned ? '1' : '');
+  await writeSavedNode(savedAfter(await readSavedNode(), url, pinned));
   resetClient(); // again: one created meanwhile still has the old node
   await recordKnownNode(url);
 }

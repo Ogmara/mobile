@@ -2,11 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createNodeSession } from './nodeSession.ts';
+import { type SavedNode, savedAfter, savedForStart, createNodeSession } from './nodeSession.ts';
 
 const T = 'https://test';
 const M = 'https://main';
 const M2 = 'https://main2';
+const M3 = 'https://main3';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface N { net?: string; ms?: number; down?: boolean }
@@ -14,6 +15,7 @@ interface N { net?: string; ms?: number; down?: boolean }
 function world(nodes: Record<string, N>, saved = '', pinned = false) {
   const x = {
     nodes, saved, pinned, sc: [M] as string[], scMs: 1, saveFails: false, known: true, faster: null as string | null,
+    quick: null as string | null, quickMs: 1,
     status: '', used: '', client: null as { u: string } | null, log: [] as string[],
   };
   const s = createNodeSession<{ u: string }>({
@@ -26,6 +28,8 @@ function world(nodes: Record<string, N>, saved = '', pinned = false) {
     },
     otherNetwork: async (n) => (x.known ? n === 'testnet' : null),
     savedUrl: async () => x.saved,
+    remembered: async () => { await sleep(x.quickMs); return x.pinned ? null : x.quick; },
+    favorite: async () => null,
     save: async (u, p) => { if (x.saveFails) throw new Error('full'); x.saved = u; if (p !== undefined) x.pinned = p; },
     discover: async () => { await sleep(x.scMs); return x.sc.find((u) => !x.nodes[u]?.down) ?? null; },
     faster: async () => { await sleep(5); return x.pinned ? null : x.faster; },
@@ -291,4 +295,112 @@ test('ConnectionContext opens sockets only through the session', () => {
   const src = readFileSync(new URL('../context/ConnectionContext.tsx', import.meta.url), 'utf8');
   assert.equal(src.match(/connectWs\(/g)?.length, 2, 'its definition and nodeOnline');
   assert.match(src, /openSocket: connectWs,/);
+});
+
+test('start: a remembered faster node is used from the first request on', async () => {
+  const { x, s, restore } = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet' } }, M);
+  x.quick = M2;
+  await s.start(restore);
+  await s.saved();
+  assert.deepEqual([x.used, x.saved, x.status], [M2, M2, 'connected']);
+  assert.ok(!x.log.some((l) => l.endsWith(` ${M}`)), 'the slow node is never used');
+});
+
+test('start: the quick choice never replaces a favourite or a pick made meanwhile', async () => {
+  const a = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet' } }, M, true);
+  a.x.quick = M2;
+  await a.s.start(a.restore);
+  assert.equal(a.x.used, M);
+  const b = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet' }, [M3]: { net: 'mainnet' } }, M);
+  b.x.quick = M2;
+  const started = b.s.start(b.restore);
+  await b.s.pick(M3);
+  await started;
+  await b.s.saved();
+  assert.deepEqual([b.x.used, b.x.saved, b.x.pinned], [M3, M3, true]);
+});
+
+test('favourite: kept while the app uses another node, used again at the next start', () => {
+  const none = () => false;
+  let n = savedAfter({ url: 'a', pinned: false, favorite: '' }, 'fav', true);
+  assert.deepEqual(n, { url: 'fav', pinned: true, favorite: 'fav' });
+  n = savedAfter(n, 'b', false); // unreachable: the app chose another one
+  assert.deepEqual(n, { url: 'b', pinned: false, favorite: 'fav' });
+  assert.deepEqual(savedForStart(n, none), { url: 'fav', pinned: true, favorite: 'fav' });
+  assert.deepEqual(savedAfter(n, 'fav', false), { url: 'fav', pinned: true, favorite: 'fav' }); // back in the session
+  // On another network it is not used, and '' forgets it.
+  assert.deepEqual(savedForStart(n, (u) => u === 'fav'), { url: 'b', pinned: false, favorite: '' });
+  assert.deepEqual(savedAfter(n, '', false), { url: '', pinned: false, favorite: '' });
+  // An older install has only the pin.
+  assert.equal(savedAfter({ url: 'old', pinned: true, favorite: '' }, 'b', false).favorite, 'old');
+  assert.equal(savedForStart({ url: 'old', pinned: true, favorite: '' }, none).pinned, true);
+  // Without a favourite nothing is pinned.
+  assert.deepEqual(savedForStart({ url: 'a', pinned: false, favorite: '' }, none), { url: 'a', pinned: false, favorite: '' });
+});
+
+test('start: a late quick answer still counts, without holding up the wallet', async () => {
+  const { x, s, restore } = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet' } }, M);
+  x.quick = M2;
+  x.quickMs = 400;
+  await s.start(restore);
+  await s.saved();
+  assert.deepEqual(x.log.slice(0, 3), [`use ${M}`, `wallet ${M}`, `use ${M2}`]);
+  assert.deepEqual([x.used, x.saved, x.status], [M2, M2, 'connected']);
+});
+
+/** Storage as in the app: every read and write takes a moment, like the real api.ts. */
+function stored(start: SavedNode, answers: (u: string) => boolean, lookAgainMs?: number) {
+  const st = { ...start };
+  const log: string[] = [];
+  const read = async () => { await sleep(1); return { ...st }; };
+  const s = createNodeSession<{ u: string }>({
+    newClient: async (u) => ({ u }),
+    health: async (c) => { await sleep(2); if (!answers(c.u)) throw new Error('down'); return { network: 'mainnet', peers: 1 }; },
+    otherNetwork: async () => false,
+    savedUrl: async () => { const n = savedForStart(await read(), () => false); Object.assign(st, n); return n.url; },
+    remembered: async (u) => { const n = await read(); return n.pinned && answers(u) ? null : 'https://fast'; },
+    favorite: async (u) => {
+      const n = await read();
+      const f = n.favorite || (n.pinned ? n.url : '');
+      return f && f !== u && answers(f) ? f : null;
+    },
+    save: async (u, p) => { const n = savedAfter(await read(), u, p); await sleep(3); Object.assign(st, n); },
+    discover: async () => { await sleep(5); return 'https://fast'; },
+    faster: async (u) => ((await read()).pinned || u === 'https://fast' ? null : 'https://fast'),
+    use: (u) => { log.push(u); },
+    online: () => {}, openSocket: () => {}, closeSocket: () => {}, status: () => {},
+  }, lookAgainMs);
+  return { s, st, log };
+}
+const FAV = 'https://fav';
+
+test('favourite: silent only for the first checks, the session ends on it', async () => {
+  let asked = 0;
+  const { s, st } = stored({ url: FAV, pinned: true, favorite: FAV }, (u) => u !== FAV || ++asked > 2, 20);
+  await s.start(async () => {});
+  assert.equal(s.url(), 'https://fast');
+  await sleep(60); // the later look
+  await s.saved();
+  assert.deepEqual([s.url(), st], [FAV, { url: FAV, pinned: true, favorite: FAV }]);
+});
+
+test('favourite: down at the start, back on it when the app comes to the front', async () => {
+  let up = false;
+  const { s, st } = stored({ url: FAV, pinned: true, favorite: '' }, (u) => u !== FAV || up);
+  await s.start(async () => {});
+  await s.saved();
+  assert.deepEqual([s.url(), st], ['https://fast', { url: 'https://fast', pinned: false, favorite: FAV }]);
+  up = true;
+  s.reconnect();
+  await sleep(40);
+  await s.saved();
+  assert.deepEqual([s.url(), st], [FAV, { url: FAV, pinned: true, favorite: FAV }]);
+});
+
+test('favourite: one that answers is never left for a faster node', async () => {
+  const { s, log } = stored({ url: FAV, pinned: true, favorite: FAV }, () => true);
+  await s.start(async () => {});
+  s.reconnect();
+  await sleep(20);
+  assert.deepEqual([s.url(), log], [FAV, [FAV]]);
 });

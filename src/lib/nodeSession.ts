@@ -21,6 +21,11 @@ export interface NodeSessionDeps<C> {
   otherNetwork(reported: unknown): Promise<boolean | null>;
   /** The saved node, '' when there is none or it last named another network. */
   savedUrl(): Promise<string>;
+  /** The fastest node remembered from earlier sessions, for a start on `saved`. Null
+   *  when none answers in time or `saved` is the user's favourite and answers. */
+  remembered(saved: string): Promise<string | null>;
+  /** The user's favourite when it is not `url` and answers, else null. */
+  favorite(url: string): Promise<string | null>;
   /** Save the node; `pinned` undefined leaves the user's choice as it is. */
   save(url: string, pinned?: boolean): Promise<void>;
   /** The best reachable node of our network, null when none is found. */
@@ -37,7 +42,33 @@ export interface NodeSessionDeps<C> {
   status(s: 'connecting' | 'connected' | 'disconnected'): void;
 }
 
-export function createNodeSession<C>(d: NodeSessionDeps<C>) {
+/** How long the start waits for the remembered nodes before it loads the wallet. */
+const QUICK_WAIT_MS = 300;
+
+/** What is saved about the node: the one in use, whether the user picked it, and the user's favourite. */
+export interface SavedNode { url: string; pinned: boolean; favorite: string }
+
+/** What to save when the app uses `url` now ('' = the saved one is on another network). */
+export function savedAfter(s: SavedNode, url: string, pinned?: boolean): SavedNode {
+  // Installs from before 0.64.3 have the pin only.
+  const favorite = s.favorite || (s.pinned ? s.url : '');
+  if (!url) return { url: '', pinned: false, favorite: '' };
+  if (pinned) return { url, pinned: true, favorite: url };
+  // The app's choice replaces an unreachable favourite for now, not for good.
+  return { url, pinned: pinned === undefined ? s.pinned : url === favorite, favorite };
+}
+
+/** What a start begins with: the favourite, else the node used last; never one of `other` networks. */
+export function savedForStart(s: SavedNode, other: (url: string) => boolean): SavedNode {
+  const favorite = s.favorite || (s.pinned ? s.url : '');
+  if (favorite && !other(favorite)) return { url: favorite, pinned: true, favorite };
+  return s.url && !other(s.url) ? { url: s.url, pinned: false, favorite: '' } : { url: '', pinned: false, favorite: '' };
+}
+
+/** Wait after the start before a missed favourite is asked once more. */
+const LOOK_AGAIN_MS = 30_000;
+
+export function createNodeSession<C>(d: NodeSessionDeps<C>, lookAgainMs = LOOK_AGAIN_MS) {
   let url = '';
   let client: C | null = null;
   /** The current node answered on our network. */
@@ -110,6 +141,15 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>) {
     d.status('disconnected');
   }
 
+  /** A favourite that missed an earlier check is gone back to once it answers. */
+  async function backToFavorite(): Promise<boolean> {
+    const mine = picks;
+    const now = client;
+    await saves; // what the favourite is compared with is read from there
+    const f = await d.favorite(url).catch(() => null);
+    return !!f && mine === picks && client === now && adopt(f, mine);
+  }
+
   /** One search at a time; it starts over when the user's pick that ended it was refused. */
   async function search(): Promise<void> {
     if (searching || !started) return;
@@ -128,7 +168,8 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>) {
   return {
     /**
      * App start. `restore` loads the wallet for the client it is given (null
-     * while no node is known) and runs before any node is asked.
+     * while no node is known). The remembered nodes are asked at the same moment;
+     * the wallet waits for them only {@link QUICK_WAIT_MS}.
      */
     async start(restore: (client: C | null) => Promise<void>): Promise<void> {
       searching = true;
@@ -136,10 +177,25 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>) {
       let first: C | null = null;
       try {
         const saved = await d.savedUrl().catch(() => '');
-        first = saved ? await d.newClient(saved) : null;
-        if (!client) use(saved, first);
-        else first = client;
+        // By latency before anything is loaded; the full search comes after the start.
+        const quick = saved && !client && picks === 0 ? d.remembered(saved).catch(() => null) : Promise.resolve(null);
+        const early = await Promise.race([quick, new Promise<null>((r) => { setTimeout(() => r(null), QUICK_WAIT_MS); })]);
+        const u = early ?? saved;
+        first = u ? await d.newClient(u) : null;
+        if (!client) {
+          use(u, first);
+          if (u !== saved && picks === 0) save(u, false);
+        } else first = client;
         await restore(first);
+        const late = early ? null : await quick;
+        if (late && late !== url && picks === 0 && client === first) {
+          const c = await d.newClient(late);
+          if (picks === 0 && client === first) {
+            use(late, c);
+            first = c; // the wallet's signer is attached by `use`
+            save(late, false);
+          }
+        }
         if (client !== first) d.use(url, client); // picked meanwhile: the wallet belongs to that client
         if (confirmed) d.openSocket(url); // the pick's socket was opened without the wallet
       } finally {
@@ -151,6 +207,12 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>) {
       if (!confirmed) return;
       // Also after a first start: one bad measurement must not decide it for good,
       // and the node just found may know nodes the registry did not give us.
+      if (await backToFavorite()) return;
+      // The first seconds are a bad moment to ask: a favourite still missing gets one
+      // more chance. No effect when the app is on it or has none.
+      const later = setTimeout(() => void backToFavorite().catch(() => {}), lookAgainMs);
+      (later as { unref?: () => void }).unref?.(); // tests in Node need not wait for it
+      if (mine !== picks) return;
       const now = client;
       const better = await d.faster(url).catch(() => null);
       if (better && mine === picks && client === now) await adopt(better, mine);
@@ -192,8 +254,10 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>) {
 
     /** The app came to the front, or the wallet changed. */
     reconnect(): void {
-      if (confirmed && sure) d.openSocket(url);
-      else if (!picking) void search();
+      if (confirmed && sure) {
+        d.openSocket(url);
+        if (started && !searching) void backToFavorite().catch(() => {});
+      } else if (!picking) void search();
     },
 
     /** Signed out: the same node, with a client that never had the old signer. */

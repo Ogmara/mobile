@@ -12,7 +12,9 @@ import { OgmaraClient, WsSubscription, subscribe, buildDeviceClaim, type WsEvent
 import type { WalletSigner } from '@ogmara/sdk';
 import { getSetting, setSetting } from '../lib/settings';
 import { chooseNode } from '../lib/nodeLatency';
-import { findBestNode, getAvailableNodes, newNodeClient, savedNodeUrl, saveNode } from '../lib/api';
+import {
+  findBestNode, getAvailableNodes, missedFavorite, newNodeClient, rememberedNode, savedNodeUrl, saveNode,
+} from '../lib/api';
 import { createNodeSession, type NodeHealth } from '../lib/nodeSession';
 import {
   vaultInit,
@@ -192,6 +194,8 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       health: (c) => c.health(),
       otherNetwork: onOtherNetwork,
       savedUrl: savedNodeUrl,
+      remembered: rememberedNode,
+      favorite: missedFavorite,
       save: saveNode,
       discover: findBestNode,
       faster: fasterNode,

@@ -21,11 +21,17 @@ const KEYS = {
   kleverNetwork: 'ogmara.klever_network',
   // JSON array of node URLs the user has successfully switched to (picker memory).
   knownNodes: 'ogmara.known_nodes',
+  // JSON array: the nodes that answered the last searches, fastest first. The next
+  // start asks them before anything else (nodeLatency.ts).
+  fastNodes: 'ogmara.fast_nodes',
   // JSON object, node URL → the network it last reported (networkChoice.ts).
   nodeNetworks: 'ogmara.node_networks',
   // '1' when the user explicitly picked a node in the picker — auto best-ping
   // optimization then leaves their choice alone.
   nodePinned: 'ogmara.node_pinned',
+  // The node the user picked last. Kept while it is unreachable and the app uses
+  // another one, so the next start goes back to it (nodeSession.ts).
+  favoriteNode: 'ogmara.favorite_node',
   walletAddress: 'ogmara.wallet_address',
   walletSource: 'ogmara.wallet_source',
   deviceRegistered: 'ogmara.device_registered',

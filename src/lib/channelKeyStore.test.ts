@@ -547,7 +547,9 @@ test('W3: an unverifiable best key falls back to the trusted final send key; nev
   assert.deepEqual(planBest({ ...base, pair: 'none', authorVerified: false, fallbackEpoch: null }), { do: 'waiting' });
   assert.deepEqual(planBest({ ...base, pair: 'legacy', authorVerified: false, fallbackEpoch: 3 }), { do: 'fallback' });
   assert.deepEqual(planBest({ ...base, pair: 'legacy', authorVerified: false, fallbackEpoch: 3, eFloor: 5 }), { do: 'move' }, 'fallback below the floor is not used');
-  assert.deepEqual(planBest({ ...base, pair: 'ours-pending', authorVerified: true, fallbackEpoch: 3 }), { do: 'settle', epoch: 9, known: true }, 'our own pending rotation waits for FINAL');
+  assert.deepEqual(planBest({ ...base, rotateAllowed: true, pair: 'ours-pending', authorVerified: true, fallbackEpoch: 3 }), { do: 'settle', epoch: 9, known: true }, 'our own pending rotation waits for FINAL');
+  assert.deepEqual(planBest({ ...base, rotateAllowed: false, pair: 'ours-pending', authorVerified: true, fallbackEpoch: 3 }), { do: 'fallback' }, 'no rotation: the older final key stays in use');
+  assert.deepEqual(planBest({ ...base, rotateAllowed: false, pair: 'ours-pending', authorVerified: true, fallbackEpoch: null }), { do: 'settle', epoch: 9, known: true });
   // The store side: a node-served key at a higher epoch does not hide the trusted final key.
   const { s } = store();
   s.putEstablished(S, 3, K(3), pairOf(3, K(3)), true, 1);

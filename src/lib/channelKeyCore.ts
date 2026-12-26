@@ -394,6 +394,10 @@ export function planBest(i: {
     if (i.pair === 'legacy' && i.mayMove) return { do: 'move' };
     return { do: 'waiting' };
   }
+  // A channel that does not rotate keeps sending under its older trusted final
+  // key until the new one is final too (mobile 0.65.1): any member may open
+  // epochs there, and waiting for each would let one member stop everyone.
+  if (!i.rotateAllowed && i.fallbackEpoch !== null && i.fallbackEpoch >= i.eFloor) return { do: 'fallback' };
   if (i.pair === null) return { do: 'waiting' };
   return { do: 'settle', epoch: i.bestEpoch, known: true };
 }

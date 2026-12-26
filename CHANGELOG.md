@@ -5,6 +5,16 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.1] - 2026-12-26
+
+### Fixed
+
+- **A valid key of a public channel could still be replaced.** This happened on a device that held
+  only the channel's old key from before keys were agreed through the node, when it wrote before it
+  had received the current one. The app now looks for the current key, and otherwise says that it is missing here.
+- **A single member could keep others from writing in a public channel** by starting new keys again
+  and again. The app now goes on with the current key until a new one is final.
+
 ## [0.65.0] - 2026-12-26
 
 ### Fixed

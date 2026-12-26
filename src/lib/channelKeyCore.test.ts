@@ -5,6 +5,7 @@
  * early-use scope. Run with: node --test src/lib/channelKeyCore.test.ts
  */
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import type { EstablishEpochKeyOutcome, KeyCommitmentInfo } from '@ogmara/sdk';
 import {
@@ -293,4 +294,12 @@ test('resume budget: only a COMPLETE result resets it; uncovered outcomes keep c
   b.complete(1);
   assert.equal(b.take(1), 0);
   assert.equal(b.take(2), 0, 'per channel');
+});
+
+test('0.65.1: a legacy key held here never replaces an arbitrated key of a channel that does not rotate', () => {
+  const src = readFileSync(new URL('./channelCrypto.ts', import.meta.url), 'utf8');
+  const move = src.slice(src.indexOf("case 'move': {"));
+  const guard = move.indexOf("if (cur.state === 'arbitrated')");
+  assert.ok(move.indexOf('if (!rot) {') < guard && guard > 0 && guard < move.indexOf('tryEscalate(channelId)'), 'checked before the gate is asked');
+  assert.match(move, /if \(!cur\) return 'waiting';/, 'unknown state: no move');
 });

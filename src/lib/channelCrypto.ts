@@ -2048,6 +2048,19 @@ export async function ensureChannelKeyForSend(
         startEstablish(acct, ctx, channelId, plan.epoch, { isPrivate, known: plan.known });
         return 'rekeying';
       case 'move': {
+        // A channel that does not rotate keeps an arbitrated key: an older
+        // legacy key held HERE is no reason to replace it (mobile 0.65.1).
+        if (!rot) {
+          const cur = latest ?? await withTimeout(client.getKeyCommitment(channelId), DEP_TIMEOUT_MS, 'latest commitment').catch(() => null);
+          if (!acct.stillValid()) return null;
+          if (!cur) return 'waiting';
+          if (cur.state === 'arbitrated') {
+            // `latest` was read (and its key looked for) above; otherwise let the next send do that.
+            if (latest) return keyElsewhere(channelId, cur.epoch);
+            staleChannels.add(channelId);
+            return 'waiting';
+          }
+        }
         // LEGACY epoch (all-clients decision): never send under a key a node
         // chose there — open an arbitrated epoch above it and above everything
         // the node has, GATED (the slot is spent only if the flow really starts).

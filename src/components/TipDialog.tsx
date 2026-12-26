@@ -13,15 +13,19 @@ import {
   StyleSheet,
   TouchableOpacity,
   Modal,
-  ActivityIndicator,
   Linking,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useTheme, spacing, fontSize, radius } from '../theme';
 import { sendTip, getExplorerTxUrl } from '../lib/kleverTx';
+import { confirmSend, showTxError } from './txAlerts';
+import { formatTokenAmount } from '../lib/klever';
+import { parseAmount } from '../lib/tokenAmount';
 import { debugLog } from '../lib/debug';
 import { showAlert } from '../components/AlertHost';
 import Button from './Button';
+
+const KLV_PRECISION = 6;
 
 interface Props {
   visible: boolean;
@@ -36,39 +40,46 @@ export default function TipDialog({ visible, recipientAddress, onClose }: Props)
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
 
-  const handleSend = useCallback(async () => {
-    const klvAmount = parseFloat(amount);
-    if (!klvAmount || klvAmount <= 0) {
+  const handleSend = useCallback(() => {
+    const atomic = parseAmount(amount, KLV_PRECISION);
+    if (atomic === null) {
       showAlert(t('error_generic'), t('tip_amount_required'));
       return;
     }
+    const klvAmount = atomic / 10 ** KLV_PRECISION;
     if (klvAmount > 1_000_000) {
       showAlert(t('error_generic'), t('tip_amount_too_large'));
       return;
     }
 
-    setSending(true);
-    try {
-      const txHash = await sendTip(recipientAddress, klvAmount, note.trim() || undefined);
-      const explorerUrl = await getExplorerTxUrl(txHash);
-      showAlert(
-        t('tip_sent'),
-        `${klvAmount} KLV → ${recipientAddress.slice(0, 12)}...`,
-        [
-          { text: t('tip_view_tx'), onPress: () => Linking.openURL(explorerUrl) },
-          { text: t('done'), style: 'cancel' },
-        ],
-      );
-      setAmount('');
-      setNote('');
-      onClose();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : '';
-      debugLog('warn', `Tip failed: ${msg}`);
-      showAlert(t('tip_failed'), msg.slice(0, 200));
-    } finally {
-      setSending(false);
-    }
+    const send = async () => {
+      setSending(true);
+      try {
+        const txHash = await sendTip(recipientAddress, atomic, note.trim() || undefined);
+        const explorerUrl = await getExplorerTxUrl(txHash);
+        showAlert(
+          t('tip_sent'),
+          `${klvAmount} KLV → ${recipientAddress.slice(0, 12)}...`,
+          [
+            { text: t('tip_view_tx'), onPress: () => Linking.openURL(explorerUrl) },
+            { text: t('done'), style: 'cancel' },
+          ],
+        );
+        setAmount('');
+        setNote('');
+        onClose();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '';
+        debugLog('warn', `Tip failed: ${msg}`);
+        await showTxError(e, t('tip_failed'));
+      } finally {
+        setSending(false);
+      }
+    };
+    confirmSend(
+      t('tx_confirm_transfer', { amount: `${formatTokenAmount(atomic, KLV_PRECISION)} KLV`, address: recipientAddress }),
+      () => { void send(); },
+    );
   }, [amount, note, recipientAddress, onClose, t]);
 
   const handleClose = () => {
@@ -111,19 +122,19 @@ export default function TipDialog({ visible, recipientAddress, onClose }: Props)
           />
 
           <View style={styles.actions}>
-            <TouchableOpacity
-              style={[styles.cancelBtn, { borderColor: colors.border }]}
+            <Button
+              label={t('cancel')}
+              variant="secondary"
               onPress={handleClose}
               disabled={sending}
-            >
-              <Text style={{ color: colors.textPrimary }}>{t('cancel')}</Text>
-            </TouchableOpacity>
+              style={styles.actionBtn}
+            />
             <Button
               label={t('tip_send')}
               onPress={handleSend}
               loading={sending}
               disabled={!amount.trim()}
-              style={styles.sendBtn}
+              style={styles.actionBtn}
             />
           </View>
         </View>
@@ -160,17 +171,5 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     marginTop: spacing.sm,
   },
-  cancelBtn: {
-    flex: 1,
-    paddingVertical: spacing.md,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  sendBtn: {
-    flex: 1,
-    paddingVertical: spacing.md,
-    borderRadius: radius.md,
-    alignItems: 'center',
-  },
+  actionBtn: { flex: 1 },
 });

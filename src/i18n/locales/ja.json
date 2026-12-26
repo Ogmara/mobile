@@ -504,5 +504,13 @@
   "retry": "再試行",
   "wallet_balances_failed": "残高を読み込めませんでした。接続を確認して、もう一度お試しください。",
   "first_run_hint": "このデバイスにはまだアカウントがありません。",
-  "first_run_create": "アカウントを作成"
+  "first_run_create": "アカウントを作成",
+  "tx_unknown": "ネットワークからの応答が失われました。取引は完了している可能性があります。もう一度送信する前に、エクスプローラーで確認してください。",
+  "tx_earlier_done": "前回の取引は完了していました。今回は何も送信されていません。",
+  "channel_name_taken": "このチャンネル名はすでに使われています。支払いは行われていません。",
+  "channel_not_confirmed": "ネットワークはまだチャンネルを確認していません。ウォレットを確認し、数分後にもう一度お試しください。",
+  "tx_unknown_title": "結果が不明です",
+  "tx_confirm_title": "取引の確認",
+  "tx_confirm_transfer": "{{amount}} を次のアドレスに送信しますか？\n{{address}}",
+  "tx_confirm_stake": "{{amount}} をステーキングしますか？"
 }

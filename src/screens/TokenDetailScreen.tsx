@@ -24,6 +24,8 @@ import {
   getExplorerTxUrl,
 } from '../lib/kleverTx';
 import { loadPrices, fiatValue, formatUsd, type TokenPrice } from '../lib/prices';
+import { confirmSend, showTxError } from '../components/txAlerts';
+import { parseAmount } from '../lib/tokenAmount';
 import { debugLog } from '../lib/debug';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { MoreStackParamList } from '../navigation/types';
@@ -89,17 +91,18 @@ export default function TokenDetailScreen({ route }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `Staking tx failed: ${msg}`);
-      showAlert(t('transfer_failed'), msg.slice(0, 220));
+      await showTxError(e, t('transfer_failed'));
     } finally { setBusy(false); }
   }, [onRefresh, t]);
 
   const doStake = useCallback(() => {
-    const amt = parseFloat(stakeInput);
-    if (!amt || amt <= 0) { showAlert(t('error_generic'), t('tip_amount_required')); return; }
-    const atomic = Math.round(amt * Math.pow(10, precision));
+    const atomic = parseAmount(stakeInput, precision);
+    if (atomic === null) { showAlert(t('error_generic'), t('tip_amount_required')); return; }
     if (atomic > available) { showAlert(t('error_generic'), t('stake_insufficient')); return; }
-    setStakeInput('');
-    runTx(() => freezeAsset(assetId, atomic), t('stake_action'));
+    confirmSend(
+      t('tx_confirm_stake', { amount: `${formatTokenAmount(atomic, precision)} ${assetId.split('-')[0]}` }),
+      () => { setStakeInput(''); void runTx(() => freezeAsset(assetId, atomic), t('stake_action')); },
+    );
   }, [stakeInput, available, precision, assetId, runTx, t]);
 
   if (!address) {

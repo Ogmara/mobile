@@ -29,6 +29,7 @@ import { loadRegistrationCost, isWalletRegistered } from '../lib/registration';
 import { registerUser, getExplorerTxUrl } from '../lib/kleverTx';
 import { debugLog } from '../lib/debug';
 import * as Clipboard from 'expo-clipboard';
+import { showTxError } from '../components/txAlerts';
 import { showAlert } from '../components/AlertHost';
 
 const HEX_REGEX = /^[0-9a-fA-F]{64}$/;
@@ -203,7 +204,7 @@ export default function WalletScreen() {
             } catch (e) {
               const msg = e instanceof Error ? e.message : '';
               debugLog('warn', `Registration failed: ${msg}`);
-              showAlert(t('register_failed'), msg.slice(0, 200));
+              await showTxError(e, t('register_failed'));
             } finally {
               setRegistering(false);
             }

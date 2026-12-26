@@ -508,5 +508,13 @@
   "retry": "Erneut versuchen",
   "wallet_balances_failed": "Guthaben konnten nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.",
   "first_run_hint": "Auf diesem Gerät gibt es noch kein Konto.",
-  "first_run_create": "Konto erstellen"
+  "first_run_create": "Konto erstellen",
+  "tx_unknown": "Die Antwort des Netzwerks ging verloren. Deine Transaktion wurde möglicherweise ausgeführt. Prüfe sie im Explorer, bevor du erneut sendest.",
+  "tx_earlier_done": "Deine vorherige Transaktion wurde doch ausgeführt. Jetzt wurde nichts gesendet.",
+  "channel_name_taken": "Dieser Kanalname ist bereits vergeben. Es wurde nichts bezahlt.",
+  "channel_not_confirmed": "Das Netzwerk hat den Kanal noch nicht bestätigt. Prüfe deine Wallet und versuche es in ein paar Minuten erneut.",
+  "tx_unknown_title": "Ergebnis unbekannt",
+  "tx_confirm_title": "Transaktion bestätigen",
+  "tx_confirm_transfer": "{{amount}} senden an\n{{address}}?",
+  "tx_confirm_stake": "{{amount}} staken?"
 }

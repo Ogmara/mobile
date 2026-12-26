@@ -28,11 +28,12 @@ import { useNavigation } from '@react-navigation/native';
 import { useTheme, spacing, fontSize, radius } from '../theme';
 import { useConnection } from '../context/ConnectionContext';
 import { debugLog } from '../lib/debug';
-import { createChannelOnChain, getChannelIdFromTx } from '../lib/kleverTx';
+import { registerChannelOnChain } from '../lib/kleverTx';
 import { addJoinedChannelFor } from '../lib/joinedChannels';
 import { pinOwnPrivateChannel } from '../lib/channelCrypto';
 import { isSameAccount } from '../lib/accountGuard';
 import { showAlert } from '../components/AlertHost';
+import { showTxError } from '../components/txAlerts';
 import Button from '../components/Button';
 import SegmentedControl from '../components/SegmentedControl';
 import { openAccountSetupOr } from '../lib/firstRun';
@@ -97,9 +98,14 @@ export default function CreateChannelScreen() {
       if (channelType !== 2) {
         // Public / Read-Public are registered on-chain; the SC assigns the ID.
         setStatus(t('channel_create_onchain'));
-        const txHash = await createChannelOnChain(trimmedSlug, channelType);
-        setStatus(t('channel_create_confirming'));
-        channelId = await getChannelIdFromTx(txHash, trimmedSlug);
+        const id = await registerChannelOnChain(trimmedSlug, channelType, walletAddress, stillSame,
+          () => setStatus(t('channel_create_confirming')));
+        if (id === null) {
+          // Switched before anything was paid.
+          showAlert(t('channel_create_interrupted'), t('channel_create_interrupted_private'));
+          return;
+        }
+        channelId = id;
       } else {
         setStatus(t('channel_create_deriving'));
       }
@@ -150,7 +156,7 @@ export default function CreateChannelScreen() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `Channel creation failed: ${msg}`);
-      showAlert(t('channel_create_failed'), msg.slice(0, 200));
+      void showTxError(e, t('channel_create_failed'));
     } finally {
       setCreating(false);
       setStatus('');

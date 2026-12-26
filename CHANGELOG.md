@@ -5,6 +5,33 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.4] - 2026-12-26
+
+### Added
+
+- Tips, transfers and staking show the amount and the full address, and are sent only after you confirm.
+
+### Fixed
+
+- **A payment could be made twice after a lost answer.** When the connection broke off right
+  after sending, the app said "failed" although the transaction may have gone through. It now
+  looks the transaction up first, and a new try cannot be executed in addition to it, also
+  after a restart. The message names the transaction and opens its explorer page.
+- **No transaction worked on mainnet.** Tips, transfers, staking, registration and channel
+  creation used the host names `api.klever.org` and `node.klever.org`,
+  which do not exist. All Klever hosts now come from one place.
+- **A tip note with an emoji or letters such as Cyrillic or Japanese made the tip fail**
+  before anything was sent. Such notes now go through.
+- **An amount typed with a comma was cut off:** "1,5" was sent as 1. A comma now counts as the
+  decimal separator for tips, transfers and staking. Unclear amounts ("1.000,5") and
+  amounts with more decimals than the token has are refused.
+- The label of the "Send Tip" button was cut off, and both buttons of the dialog had different heights.
+- A node that is busy (429) is asked again after a short wait (sdk-js 0.76.0).
+- **A public channel name is checked on the chain before anything is paid.** A name taken by
+  someone else is refused without costs. A channel this wallet already registered, for example when the
+  answer got lost, is continued without paying a second time.
+- A channel creation that failed on chain is reported as failed.
+
 ## [0.64.3] - 2026-12-25
 
 ### Changed

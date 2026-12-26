@@ -508,5 +508,13 @@
   "retry": "Retry",
   "wallet_balances_failed": "Couldn't load balances. Check your connection and try again.",
   "first_run_hint": "There's no account on this device yet.",
-  "first_run_create": "Create account"
+  "first_run_create": "Create account",
+  "tx_unknown": "The answer from the network got lost. Your transaction may have gone through. Check it in the explorer before you send again.",
+  "tx_earlier_done": "Your previous transaction did go through. Nothing was sent now.",
+  "channel_name_taken": "This channel name is already taken. Nothing was paid.",
+  "channel_not_confirmed": "The network has not confirmed the channel yet. Check your wallet, then try again in a few minutes.",
+  "tx_unknown_title": "Result not known",
+  "tx_confirm_title": "Confirm transaction",
+  "tx_confirm_transfer": "Send {{amount}} to\n{{address}}?",
+  "tx_confirm_stake": "Stake {{amount}}?"
 }

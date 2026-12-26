@@ -13,9 +13,10 @@ import { createNetworkChoice } from './networkChoice';
 
 export type KleverNetwork = 'testnet' | 'mainnet';
 
-const API_URLS: Record<KleverNetwork, string> = {
-  testnet: 'https://api.testnet.klever.org',
-  mainnet: 'https://api.mainnet.klever.org',
+/** The one place for Klever's hosts; `api.klever.org` and `node.klever.org` do not exist. */
+export const KLEVER_HOSTS: Record<KleverNetwork, { api: string; node: string }> = {
+  testnet: { api: 'https://api.testnet.klever.org', node: 'https://node.testnet.klever.org' },
+  mainnet: { api: 'https://api.mainnet.klever.org', node: 'https://node.mainnet.klever.org' },
 };
 
 const choice = createNetworkChoice({
@@ -82,7 +83,7 @@ export async function setKleverNetwork(network: KleverNetwork): Promise<void> {
 /** Get the Klever API base URL for the current network. */
 export async function getKleverApiUrl(): Promise<string> {
   const network = await getKleverNetwork();
-  return API_URLS[network];
+  return KLEVER_HOSTS[network].api;
 }
 
 /** A staking/freeze bucket for an asset. */

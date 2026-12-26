@@ -508,5 +508,13 @@
   "retry": "Tentar novamente",
   "wallet_balances_failed": "Não foi possível carregar os saldos. Verifique sua conexão e tente novamente.",
   "first_run_hint": "Ainda não há nenhuma conta neste dispositivo.",
-  "first_run_create": "Criar conta"
+  "first_run_create": "Criar conta",
+  "tx_unknown": "A resposta da rede foi perdida. A sua transação pode ter sido concluída. Verifique-a no explorador antes de enviar novamente.",
+  "tx_earlier_done": "A sua transação anterior foi concluída. Nada foi enviado agora.",
+  "channel_name_taken": "Este nome de canal já está em uso. Nada foi pago.",
+  "channel_not_confirmed": "A rede ainda não confirmou o canal. Verifique sua carteira e tente novamente em alguns minutos.",
+  "tx_unknown_title": "Resultado desconhecido",
+  "tx_confirm_title": "Confirmar transação",
+  "tx_confirm_transfer": "Enviar {{amount}} para\n{{address}}?",
+  "tx_confirm_stake": "Fazer staking de {{amount}}?"
 }

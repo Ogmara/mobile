@@ -122,6 +122,8 @@ export default function Button({
         // as the same button, unavailable — not as a different one.
         inactive && styles.inactive,
         style,
+        // The height is fixed; vertical padding from outside would cut the label off.
+        styles.noVerticalPadding,
       ]}
       onPress={onPress}
       disabled={inactive}
@@ -155,6 +157,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  noVerticalPadding: { paddingVertical: 0 },
   fullWidth: { alignSelf: 'stretch', width: '100%' },
   inactive: { opacity: 0.45 },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },

@@ -9,30 +9,22 @@
  * token transfers, device delegation, governance voting, key rotation.
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { addressToPubkey } from '@ogmara/sdk';
 import { publicKeyArg } from './contractKeyArg';
 import { activeKeySpelling, isUnrevokedDelegation, waitForTransaction } from './contractTx';
 import { vaultGetSigner } from './vault';
-import { getKleverNetwork } from './klever';
+import { getKleverNetwork, KLEVER_HOSTS } from './klever';
+import { encodeTransferNote } from './transferNote';
+import { findChannel, registerChannel } from './channelOnChain';
+import { createTxGuard, type ChainTx } from './txGuard';
+import i18n from '../i18n/init';
 import type { KleverNetwork } from './klever';
 
 // --- Network Configuration ---
 
-interface KleverProvider {
-  api: string;
-  node: string;
-}
-
-const PROVIDERS: Record<KleverNetwork, KleverProvider> = {
-  testnet: {
-    api: 'https://api.testnet.klever.org',
-    node: 'https://node.testnet.klever.org',
-  },
-  mainnet: {
-    api: 'https://api.klever.org',
-    node: 'https://node.klever.org',
-  },
-};
+const PROVIDERS = KLEVER_HOSTS;
+type KleverProvider = (typeof KLEVER_HOSTS)[KleverNetwork];
 
 /**
  * The canonical Ogmara KApp address per network, PINNED in the app.
@@ -125,8 +117,9 @@ const FETCH_TIMEOUT = 15_000;
 
 function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
-  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+  // Not cleared: it bounds reading the body too. Aborting a finished request does nothing.
+  setTimeout(() => controller.abort(), FETCH_TIMEOUT);
+  return fetch(url, { ...init, signal: controller.signal });
 }
 
 /** Minimum 2 seconds between TX submissions. */
@@ -138,6 +131,9 @@ function checkTxRateLimit(): void {
   }
   lastTxTime = now;
 }
+
+/** One transaction at a time: a second one would get the same nonce. */
+let txInFlight = false;
 
 function stringToHex(str: string): string {
   return Array.from(new TextEncoder().encode(str))
@@ -158,10 +154,6 @@ function hexToBytes(hex: string): Uint8Array {
     bytes[i / 2] = parseInt(hex.substring(i, i + 2), 16);
   }
   return bytes;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 /** Parse Klever node error responses into user-friendly messages. */
@@ -214,6 +206,22 @@ function recordUsedNonce(address: string, nonce: number): void {
 
 // --- Core TX Builder ---
 
+/** Looks a transaction up by hash; null only when the chain index says it does not have it. */
+async function lookupTx(txHash: string): Promise<ChainTx | null> {
+  const resp = await fetchWithTimeout(`${PROVIDERS[await getKleverNetwork()].api}/v1.0/transaction/${txHash}`);
+  if (resp.status === 404) return null;
+  const tx = resp.ok ? (await resp.json())?.data?.transaction : null;
+  if (!tx) throw new Error(`transaction lookup failed (HTTP ${resp.status})`);
+  return tx;
+}
+
+const txGuard = createTxGuard({
+  lookup: lookupTx,
+  unknownText: () => i18n.t('tx_unknown'),
+  earlierText: () => i18n.t('tx_earlier_done'),
+  store: AsyncStorage,
+});
+
 function requireSigner() {
   const signer = vaultGetSigner();
   if (!signer) throw new Error('Wallet not available — unlock your vault first');
@@ -235,7 +243,20 @@ export async function buildSignBroadcast(
   contracts: Array<{ type: number; payload: Record<string, unknown> }>,
   data?: string[],
 ): Promise<string> {
+  if (txInFlight) throw new Error('A transaction is already in progress');
   checkTxRateLimit();
+  txInFlight = true;
+  try {
+    return await broadcastImpl(contracts, data);
+  } finally {
+    txInFlight = false;
+  }
+}
+
+async function broadcastImpl(
+  contracts: Array<{ type: number; payload: Record<string, unknown> }>,
+  data?: string[],
+): Promise<string> {
   const signer = requireSigner();
   const network = await getKleverNetwork();
   const provider = PROVIDERS[network];
@@ -246,7 +267,8 @@ export async function buildSignBroadcast(
     contractType: c.type,
   }));
   const senderAddr = signer.walletAddress || signer.address;
-  const usedNonce = await getAccountNonce(senderAddr, provider);
+  const guardKey = `${provider.api}|${senderAddr}`;
+  const usedNonce = await txGuard.nonceFor(guardKey, () => getAccountNonce(senderAddr, provider));
   const sendBody: Record<string, unknown> = {
     type: contracts[0].type,
     sender: senderAddr,
@@ -298,22 +320,23 @@ export async function buildSignBroadcast(
 
   // Step 4: Broadcast
   rawTx.Signature = [sigBase64];
-  const broadcastResp = await fetchWithTimeout(`${provider.node}/transaction/broadcast`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tx: rawTx }),
-  });
-  const broadcastText = await broadcastResp.text().catch(() => '');
-  let broadcastData: any;
-  try { broadcastData = JSON.parse(broadcastText); } catch { broadcastData = {}; }
+  // The answer can get lost although the transaction was accepted: see txGuard.ts.
+  const broadcastHash = await txGuard.broadcast(
+    guardKey,
+    usedNonce,
+    txHash,
+    async () => {
+      const resp = await fetchWithTimeout(`${provider.node}/transaction/broadcast`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tx: rawTx }),
+      });
+      return { ok: resp.ok, status: resp.status, text: await resp.text() };
+    },
+    (text, status) => new Error(parseKleverError(text, status)),
+  );
 
-  if (!broadcastResp.ok || broadcastData?.error) {
-    throw new Error(parseKleverError(broadcastText, broadcastResp.status));
-  }
-  const broadcastHash = broadcastData?.data?.txsHashes?.[0]
-    || broadcastData?.data?.txHash
-    || txHash;
-
+  // Track the nonce we used so consecutive TXs don't collide
   recordUsedNonce(senderAddr, usedNonce);
   return broadcastHash;
 }
@@ -395,65 +418,51 @@ export async function registerUser(
   });
 }
 
-/** Create a channel on-chain. Cost: ~4.8 KLV. Returns TX hash. */
-export async function createChannelOnChain(slug: string, channelType: number): Promise<string> {
-  return invokeContract({
-    functionName: 'createChannel',
-    args: [stringToHex(slug), numberToHex(channelType)],
-  });
-}
-
-/** Wait for TX to confirm, then query SC for assigned channel_id. */
-export async function getChannelIdFromTx(txHash: string, slug: string): Promise<number> {
-  const network = await getKleverNetwork();
-  const provider = PROVIDERS[network];
-  const maxAttempts = 20;
-  const delay = 2000;
-
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      const resp = await fetchWithTimeout(`${provider.api}/v1.0/transaction/${txHash}`);
-      if (!resp.ok) { await sleep(delay); continue; }
-      const data = await resp.json();
-      const tx = data?.data?.transaction;
-      if (!tx || !tx.status) { await sleep(delay); continue; }
-      if (tx.status === 'fail') throw new Error(tx.resultCode || 'Transaction failed');
-      if (tx.status === 'success') break;
-      await sleep(delay);
-    } catch (e: any) {
-      if (e.message?.includes('failed')) throw e;
-      await sleep(delay);
-    }
-  }
-
-  const slugHex = Array.from(new TextEncoder().encode(slug))
-    .map((b) => b.toString(16).padStart(2, '0')).join('');
-  const vmResp = await fetchWithTimeout(`${provider.node}/vm/hex`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      scAddress: await resolveContractAddress(),
-      funcName: 'getChannelBySlug',
-      args: [slugHex],
+/**
+ * Register a public channel on chain (~4.8 KLV) and return its ID; null when
+ * the account changed before anything was paid. See channelOnChain.ts.
+ */
+export async function registerChannelOnChain(
+  slug: string,
+  channelType: number,
+  wallet: string,
+  sameAccount: () => boolean,
+  onWaiting: () => void,
+): Promise<number | null> {
+  const provider = PROVIDERS[await getKleverNetwork()];
+  const scAddress = await resolveContractAddress();
+  const view = async (funcName: string, argHex: string) => {
+    const resp = await fetchWithTimeout(`${provider.node}/vm/hex`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scAddress, funcName, args: [argHex] }),
+    });
+    return resp.json();
+  };
+  return registerChannel({
+    owner: Array.from(addressToPubkey(wallet), (b) => b.toString(16).padStart(2, '0')).join(''),
+    find: () => findChannel(stringToHex(slug), view),
+    sameAccount,
+    create: () => invokeContract({
+      functionName: 'createChannel',
+      args: [stringToHex(slug), numberToHex(channelType)],
     }),
+    wait: waitForTxResult,
+    takenText: () => i18n.t('channel_name_taken'),
+    pendingText: () => i18n.t('channel_not_confirmed'),
+    onWaiting,
   });
-  if (!vmResp.ok) throw new Error('Failed to query SC for channel ID');
-  const vmData = await vmResp.json();
-  const hexResult = vmData?.data?.data;
-  if (!hexResult) throw new Error('Channel not found in SC after creation');
-  return parseInt(hexResult, 16);
 }
 
-/** Send a KLV tip. Amount in KLV (not atomic). */
+/** Send a KLV tip. Amount in atomic units. */
 export async function sendTip(
   recipient: string,
-  amountKlv: number,
+  amount: number,
   note?: string,
 ): Promise<string> {
-  const amountAtomic = Math.round(amountKlv * 1_000_000);
-  const txData = note ? [btoa(note.slice(0, 128))] : undefined;
+  const txData = note ? [encodeTransferNote(note)] : undefined;
   return buildSignBroadcast(
-    [{ type: 0, payload: { receiver: recipient, amount: amountAtomic, kda: 'KLV' } }],
+    [{ type: 0, payload: { receiver: recipient, amount, kda: 'KLV' } }],
     txData,
   );
 }

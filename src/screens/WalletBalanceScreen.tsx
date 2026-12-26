@@ -30,6 +30,8 @@ import { fetchRecentTransactions, type TxSummary } from '../lib/txHistory';
 import { getSetting, setSetting } from '../lib/settings';
 import Sparkline from '../components/Sparkline';
 import Gradient from '../components/Gradient';
+import { confirmSend, showTxError } from '../components/txAlerts';
+import { parseAmount } from '../lib/tokenAmount';
 import { debugLog } from '../lib/debug';
 import type { MoreStackParamList } from '../navigation/types';
 import { showAlert } from '../components/AlertHost';
@@ -123,29 +125,32 @@ export default function WalletBalanceScreen() {
     });
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleSend = useCallback(async () => {
+  const handleSend = useCallback(() => {
     if (!sendDialog || !sendTo.trim() || !sendAmount.trim()) return;
     const recipient = sendTo.trim();
-    if (!recipient.startsWith('klv1') || recipient.length < 40) {
+    if (!/^klv1[a-z0-9]{58}$/.test(recipient)) {
       showAlert(t('error_generic'), 'Invalid Klever address'); return;
     }
-    const amountFloat = parseFloat(sendAmount);
-    if (!amountFloat || amountFloat <= 0) { showAlert(t('error_generic'), t('tip_amount_required')); return; }
-    const atomicAmount = Math.round(amountFloat * Math.pow(10, sendDialog.precision));
-    setSending(true);
-    try {
-      const txHash = await sendTransfer(recipient, sendDialog.assetId, atomicAmount);
-      const url = await getExplorerTxUrl(txHash);
-      showAlert(t('transfer_sent'), `${amountFloat} ${sendDialog.assetId}`, [
-        { text: t('tip_view_tx'), onPress: () => Linking.openURL(url) },
-        { text: t('done'), style: 'cancel' },
-      ]);
-      setSendDialog(null); setSendTo(''); setSendAmount(''); onRefresh();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : '';
-      debugLog('warn', `Transfer failed: ${msg}`);
-      showAlert(t('transfer_failed'), msg.slice(0, 200));
-    } finally { setSending(false); }
+    const atomicAmount = parseAmount(sendAmount, sendDialog.precision);
+    if (atomicAmount === null) { showAlert(t('error_generic'), t('tip_amount_required')); return; }
+    const shown = `${formatTokenAmount(atomicAmount, sendDialog.precision)} ${sendDialog.assetId}`;
+    const send = async () => {
+      setSending(true);
+      try {
+        const txHash = await sendTransfer(recipient, sendDialog.assetId, atomicAmount);
+        const url = await getExplorerTxUrl(txHash);
+        showAlert(t('transfer_sent'), shown, [
+          { text: t('tip_view_tx'), onPress: () => Linking.openURL(url) },
+          { text: t('done'), style: 'cancel' },
+        ]);
+        setSendDialog(null); setSendTo(''); setSendAmount(''); onRefresh();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '';
+        debugLog('warn', `Transfer failed: ${msg}`);
+        await showTxError(e, t('transfer_failed'));
+      } finally { setSending(false); }
+    };
+    confirmSend(t('tx_confirm_transfer', { amount: shown, address: recipient }), () => { void send(); });
   }, [sendDialog, sendTo, sendAmount, onRefresh, t]);
 
   useEffect(() => {
@@ -206,7 +211,7 @@ export default function WalletBalanceScreen() {
               { text: t('done'), style: 'cancel' },
             ]);
           } catch (e) {
-            showAlert(t('register_failed'), e instanceof Error ? e.message.slice(0, 200) : '');
+            await showTxError(e, t('register_failed'));
           } finally { setBusy(false); }
         },
       },

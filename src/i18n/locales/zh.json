@@ -504,5 +504,13 @@
   "retry": "重试",
   "wallet_balances_failed": "无法加载余额。请检查网络连接后重试。",
   "first_run_hint": "此设备上还没有账户。",
-  "first_run_create": "创建账户"
+  "first_run_create": "创建账户",
+  "tx_unknown": "网络的响应丢失。您的交易可能已经完成。再次发送之前，请先在区块浏览器中查看。",
+  "tx_earlier_done": "您之前的交易其实已经完成。这次没有发送任何内容。",
+  "channel_name_taken": "该频道名称已被占用。未支付任何费用。",
+  "channel_not_confirmed": "网络尚未确认该频道。请检查你的钱包，几分钟后再试。",
+  "tx_unknown_title": "结果未知",
+  "tx_confirm_title": "确认交易",
+  "tx_confirm_transfer": "将 {{amount}} 发送至\n{{address}}？",
+  "tx_confirm_stake": "质押 {{amount}}？"
 }

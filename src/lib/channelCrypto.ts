@@ -86,6 +86,7 @@ import {
   resumePlanOpts, legacyMoveTarget, earlyUseAlone, ownSlotWrapOpts, MissFetchLimiter, NODE_HIGHEST_FAIL_TTL_MS,
   type PairKind, type ResumeScheduling, type PairMatchResult, type KeyCacheResult, type PruneLevel, type PrunePlan,
   type PruneResult,
+  KEY_ELSEWHERE, isKeyElsewhere,
 } from './channelKeyCore';
 import {
   PchanTrustStore, CoverBackoff, BindingVerdictCache, AccountChangedError, CoverSkippedError,
@@ -300,6 +301,8 @@ function onCached(channelId: number, epoch: number, r: KeyCacheResult): void {
   } else if (r === 'dropped') {
     return;
   }
+  // A key arrived: "this device has no key yet" is over (a send re-checks).
+  clearKeyElsewhere(channelId);
   notifyKeyringChanged();
 }
 /**
@@ -393,6 +396,10 @@ function setStatus(channelId: number, s: ChannelKeyStatus): void {
 /** The channel's key state for the screen ("re-keying…" / a problem / idle). */
 export function getChannelKeyStatus(channelId: number): ChannelKeyStatus {
   return statusMap.get(channelId) ?? { state: 'idle' };
+}
+/** The channel has a usable key again: drop the "this device has no key" notice. */
+function clearKeyElsewhere(channelId: number): void {
+  if (isKeyElsewhere(getChannelKeyStatus(channelId))) setStatus(channelId, { state: 'idle' });
 }
 /** Subscribe to key-state changes; returns the unsubscribe function. */
 export function subscribeChannelKeyStatus(fn: () => void): () => void {
@@ -626,6 +633,14 @@ async function getChannelTargetsRaw(
 
   const raw: Target[] = [];
   for (const m of members) {
+    // Only wallets hold keys. A device address (`ogd1…`) is what a join left
+    // behind when the device was not linked to its wallet yet: the node answers
+    // with the WALLET's rows, which never verify for the device address, and the
+    // member would show up as "needs an app update".
+    if (typeof m?.address !== 'string' || !m.address.startsWith('klv1')) {
+      if (out) out.incomplete = true; // somebody is behind it: never "alone"
+      continue;
+    }
     let keys: { device_id: string; enc_pub: string; created_at?: number }[] = [];
     try {
       keys = (await withRetry(guarded(acct.stillValid, () => client.getEncKeys(m.address)), 'fetch enc keys')).keys;
@@ -1071,6 +1086,12 @@ interface EstablishOpts {
    * in flight or a confirmed key at (or above) the epoch is already held.
    */
   gate?: () => boolean;
+  /**
+   * The user confirmed a new key ({@link createNewChannelKey}) in place of the
+   * one of this epoch: the only case in which a channel that does not rotate
+   * may leave an epoch. Never covers a later epoch.
+   */
+  replaceEpoch?: number;
   /** Runs right after the gate, before the flow (e.g. the heal ledger write); false = do not start. */
   beforeStart?: () => Promise<boolean>;
 }
@@ -1234,6 +1255,7 @@ function startEstablish(
       epoch,
       epochKnownToExist: opts.known,
       mayRotate: rot,
+      replaceEpoch: opts.replaceEpoch,
       isPrivate: opts.isPrivate,
       earlyUse: opts.earlyUse,
       onEarlyKey: (u) => {
@@ -1865,12 +1887,18 @@ const EARLY_KEY_WAIT_MS = 60_000;
  * the device isn't ready. Enforces the rotation floor (P2d) where rotation is
  * allowed (effective floor 0 for public channels).
  *
+ * `'key_elsewhere'`: the channel HAS a key, only this device did not get it
+ * yet. A channel that does not rotate (public range, no creator pin) keeps that
+ * key: a new one would lock every member out until it is delivered again.
+ * Another device or member hands it over; the user may still ask for a new key
+ * ({@link createNewChannelKey}).
+ *
  * @param canEstablish creator/mods only — gates SEEDING the first epoch.
  * @param floor lowest epoch we may encrypt under (channel's `key_epoch_floor`).
  */
 export async function ensureChannelKeyForSend(
   channelId: number, canEstablish: boolean, floor: number, isPrivate: boolean,
-): Promise<{ convKey: Uint8Array; epoch: number } | 'waiting' | 'rekeying' | null> {
+): Promise<{ convKey: Uint8Array; epoch: number } | 'waiting' | 'rekeying' | 'key_elsewhere' | null> {
   const flow = await startKeyFlow();
   if (!flow) return null;
   const { acct, ctx } = flow;
@@ -1927,7 +1955,7 @@ export async function ensureChannelKeyForSend(
     if (!acct.stillValid()) return null;
     const fetchedHeld = typeof fetched !== 'string' ? heldAt(latest.epoch) : null;
     const plan = planNewerLatest({
-      latestState: latest.state, fetchedKey: !!fetchedHeld, haveBest: !!best, canEstablish,
+      latestState: latest.state, fetchedKey: !!fetchedHeld, haveBest: !!best, canEstablish, rotateAllowed: rot,
     });
     if (plan === 'use-fetched' && fetchedHeld) {
       best = fetchedHeld;
@@ -1937,6 +1965,8 @@ export async function ensureChannelKeyForSend(
       // word alone is not evidence that it exists, so known stays false.
       startEstablish(acct, ctx, channelId, latest.epoch, { isPrivate, known: false });
       return 'rekeying';
+    } else if (plan === 'elsewhere') {
+      return keyElsewhere(channelId, latest.epoch);
     } else if (latest.state === 'legacy' && best) {
       e2elog('channel send: newer legacy epoch without our wrap — using our best key', { channelId, epoch: best.epoch, latest: latest.epoch });
     }
@@ -1993,9 +2023,11 @@ export async function ensureChannelKeyForSend(
     }
     switch (plan.do) {
       case 'use':
+        clearKeyElsewhere(channelId);
         void coverChannelMembers(channelId, isPrivate).catch(() => {});
         return { convKey: best.key, epoch: best.epoch };
       case 'fallback':
+        clearKeyElsewhere(channelId);
         e2elog('channel send: latest key unverifiable — sending under the highest trusted final key', { channelId, epoch: fb!.epoch, best: best.epoch });
         void coverChannelMembers(channelId, isPrivate).catch(() => {});
         return { convKey: fb!.key, epoch: fb!.epoch };
@@ -2003,6 +2035,11 @@ export async function ensureChannelKeyForSend(
         startEstablish(acct, ctx, channelId, plan.epoch, { isPrivate: true, known: false });
         return 'rekeying';
       case 'waiting':
+        // Only an unverified copy of an existing key (e.g. from the backup), in
+        // a channel that keeps its key: the wrap for THIS device is missing.
+        if (!rot && canEstablish && bestInfo?.authorVerified !== true && (pair === 'ours-pending' || pair === 'other')) {
+          return keyElsewhere(channelId, best.epoch);
+        }
         return 'waiting';
       case 'settle':
         // Not final yet / not the winner / node has no state. We HOLD a key
@@ -2035,7 +2072,8 @@ export async function ensureChannelKeyForSend(
     }
     if (!acct.stillValid()) return null;
   }
-  const seed = planSeed({ latestState: latest.state, latestEpoch: latest.epoch, target: Math.max(1, eFloor) });
+  const seed = planSeed({ latestState: latest.state, latestEpoch: latest.epoch, target: Math.max(1, eFloor), rotateAllowed: rot });
+  if (seed.do === 'elsewhere') return keyElsewhere(channelId, seed.epoch);
   if (seed.do === 'adopt') {
     startEstablish(acct, ctx, channelId, seed.epoch, { isPrivate, known: false });
     return 'rekeying';
@@ -2076,6 +2114,51 @@ export async function ensureChannelKeyForSend(
   return { convKey: early.key, epoch: early.epoch };
 }
 
+/** The channel's key exists but this device has none: show it, start nothing. */
+function keyElsewhere(channelId: number, epoch: number): 'key_elsewhere' {
+  e2elog('channel send: the channel has a key this device did not get yet — not replacing it', { channelId, epoch });
+  setStatus(channelId, KEY_ELSEWHERE);
+  // Nobody can hand the key to a device without a bound encryption key (rate-limited, no-op when bound).
+  void ensureDeviceEncBinding().catch(() => {});
+  return 'key_elsewhere';
+}
+
+/**
+ * The user confirmed "create a new key" for a channel whose key never reached
+ * this device (everyone who has it is gone). Waits once more for the existing
+ * key, then opens the next epoch (the SDK's escalation, once per channel per
+ * 10 min). Never call it without that confirmation. Runs in the background; the
+ * channel status shows the progress. False: not started (node unreachable).
+ */
+export async function createNewChannelKey(channelId: number, isPrivate: boolean, wallet: string): Promise<boolean> {
+  const flow = await startKeyFlow();
+  if (!flow) return false;
+  const { acct, ctx } = flow;
+  if (acct.account !== wallet) return true; // the confirmation was given for another account
+  if (!isKeyElsewhere(getChannelKeyStatus(channelId))) return true; // the key arrived meanwhile
+  await establishing.get(channelId); // never join a running flow: it would drop the confirmed plan
+  if (!acct.stillValid()) return true;
+  let latest: KeyCommitmentInfo;
+  try {
+    latest = await withTimeout(acctClient(acct).getKeyCommitment(channelId), DEP_TIMEOUT_MS, 'latest commitment');
+  } catch {
+    return !acct.stillValid(); // the notice stays: the user can try again
+  }
+  if (!acct.stillValid() || !isKeyElsewhere(getChannelKeyStatus(channelId))) return true;
+  if (latest.state !== 'arbitrated') {
+    setStatus(channelId, { state: 'idle' }); // nothing to replace: the next send seeds / moves
+    return true;
+  }
+  // An older retry must not run in place of the confirmed plan.
+  const old = resumeTimers.get(channelId);
+  if (old !== undefined) clearTimeout(old);
+  resumeTimers.delete(channelId);
+  resumeBudget.complete(channelId);
+  e2elog('channel: the user asked for a new key', { channelId, epoch: latest.epoch });
+  void startEstablish(acct, ctx, channelId, latest.epoch, { isPrivate, known: false, replaceEpoch: latest.epoch });
+  return true;
+}
+
 /** Build a signed, encrypted ChatMessage for an encrypted channel. When `opts.media`
  *  is set (P5), each file is encrypted under its own key BEFORE upload and only a
  *  stripped `{ cid, size }` reaches the wire; per-file keys ride inside the ciphertext. */
@@ -2097,10 +2180,10 @@ export async function buildEncryptedChannelMsg(
   floor: number,
   /** Channel type from the RESOLVED channel record (drives verify-before-cover). */
   isPrivate: boolean,
-): Promise<Uint8Array | 'waiting' | 'rekeying'> {
+): Promise<Uint8Array | 'waiting' | 'rekeying' | 'key_elsewhere'> {
   const acct = captureAccountContext();
   const established = await ensureChannelKeyForSend(channelId, canEstablish, floor, isPrivate);
-  if (established === 'waiting' || established === 'rekeying') return established;
+  if (typeof established === 'string') return established;
   if (!established) throw new Error('device not ready for encrypted channels');
   if (!acct.stillValid()) throw new AccountChangedError();
   const signer = getSigner();

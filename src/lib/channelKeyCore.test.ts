@@ -6,15 +6,16 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { KeyCommitmentInfo } from '@ogmara/sdk';
+import type { EstablishEpochKeyOutcome, KeyCommitmentInfo } from '@ogmara/sdk';
 import {
   classifyPeerResults, httpStatusOf, PeerCommitmentsUnavailableError, shouldRebuildPeers, MAX_PEER_REBUILDS,
   PEER_REBUILD_AFTER_MS, shouldHeal, HealLedger, HEAL_LEDGER_BASE, FloorRotationQueue, FLOOR_ROTATION_SPACING_MS,
   planBest, planNewerLatest, planSeed, earlyUseAllowed, planCover, resumeOpts, planHeal, statusAfterFlow,
   statusMessageKey, HEAL_RETRY_AFTER_MS, MAX_HEAL_TRIES, type HealInput,
+  KEY_ELSEWHERE, isKeyElsewhere, resumePlanOpts,
   shouldTakeGate, epochWithinNodeBound, floorTrust, NODE_EPOCH_MAX_AHEAD, ResumeBudget,
 } from './channelKeyCore.ts';
-import type { WalletRowIo } from './epochWiring.ts';
+import { rotateAllowedAt, stepFor, type WalletRowIo } from './epochWiring.ts';
 
 const info = (epoch: number): KeyCommitmentInfo => ({ channel_id: 1, epoch, state: 'arbitrated', final: true, finality_ms: 120_000 });
 const ok = (v: KeyCommitmentInfo): PromiseSettledResult<KeyCommitmentInfo> => ({ status: 'fulfilled', value: v });
@@ -184,17 +185,40 @@ test('planBest: a HELD epoch is always known (B2); floors, usable keys, unreadab
 });
 
 test('planNewerLatest / planSeed / earlyUseAllowed', () => {
-  assert.equal(planNewerLatest({ latestState: 'arbitrated', fetchedKey: true, haveBest: true, canEstablish: true }), 'use-fetched');
-  assert.equal(planNewerLatest({ latestState: 'arbitrated', fetchedKey: false, haveBest: true, canEstablish: true }), 'adopt');
-  assert.equal(planNewerLatest({ latestState: 'arbitrated', fetchedKey: false, haveBest: false, canEstablish: true }), 'keep');
-  assert.equal(planNewerLatest({ latestState: 'legacy', fetchedKey: false, haveBest: true, canEstablish: true }), 'keep');
-  assert.deepEqual(planSeed({ latestState: 'arbitrated', latestEpoch: 3, target: 1 }), { do: 'adopt', epoch: 3 });
-  assert.deepEqual(planSeed({ latestState: 'legacy', latestEpoch: 3, target: 1 }), { do: 'seed', epoch: 4, gated: true });
-  assert.deepEqual(planSeed({ latestState: 'none', latestEpoch: 0, target: 2 }), { do: 'seed', epoch: 2, gated: false });
+  assert.equal(planNewerLatest({ latestState: 'arbitrated', fetchedKey: true, haveBest: true, canEstablish: true, rotateAllowed: false }), 'use-fetched');
+  assert.equal(planNewerLatest({ latestState: 'arbitrated', fetchedKey: false, haveBest: true, canEstablish: true, rotateAllowed: true }), 'adopt');
+  assert.equal(planNewerLatest({ latestState: 'arbitrated', fetchedKey: false, haveBest: false, canEstablish: true, rotateAllowed: true }), 'keep');
+  assert.equal(planNewerLatest({ latestState: 'legacy', fetchedKey: false, haveBest: true, canEstablish: true, rotateAllowed: false }), 'keep');
+  assert.deepEqual(planSeed({ latestState: 'arbitrated', latestEpoch: 3, target: 1, rotateAllowed: true }), { do: 'adopt', epoch: 3 });
+  assert.deepEqual(planSeed({ latestState: 'legacy', latestEpoch: 3, target: 1, rotateAllowed: false }), { do: 'seed', epoch: 4, gated: true });
+  assert.deepEqual(planSeed({ latestState: 'none', latestEpoch: 0, target: 2, rotateAllowed: true }), { do: 'seed', epoch: 2, gated: false });
   assert.equal(earlyUseAllowed({ epoch: 1, latestState: 'none', soleMember: true }), true);
   assert.equal(earlyUseAllowed({ epoch: 2, latestState: 'none', soleMember: true }), false, 'rotations never');
   assert.equal(earlyUseAllowed({ epoch: 1, latestState: 'none', soleMember: false }), false, 'other members present');
   assert.equal(earlyUseAllowed({ epoch: 1, latestState: 'legacy', soleMember: true }), false);
+});
+
+test('a channel that does not rotate never replaces a key this device just did not get (mobile 0.65.0)', () => {
+  // No key held, or only an older one: the existing key stays.
+  for (const canEstablish of [true, false]) {
+    const i = { latestState: 'arbitrated' as const, fetchedKey: false, canEstablish, rotateAllowed: false };
+    assert.equal(planNewerLatest({ ...i, haveBest: false }), 'elsewhere');
+    assert.equal(planNewerLatest({ ...i, haveBest: true }), 'keep', 'an older key at hand stays in use');
+  }
+  assert.deepEqual(planSeed({ latestState: 'arbitrated', latestEpoch: 3, target: 1, rotateAllowed: false }), { do: 'elsewhere', epoch: 3 });
+  // The very first key of a channel is still created.
+  assert.deepEqual(planSeed({ latestState: 'none', latestEpoch: 0, target: 1, rotateAllowed: false }), { do: 'seed', epoch: 1, gated: false });
+  assert.equal(statusMessageKey(KEY_ELSEWHERE), 'e2e_channel_key_elsewhere');
+  assert.equal(isKeyElsewhere(KEY_ELSEWHERE), true);
+  // A flow that was refused the replacement ends in the same status.
+  const step = stepFor({ kind: 'escalate', epoch: 3 } as EstablishEpochKeyOutcome, false);
+  assert.ok(step.do === 'result' && step.result.kind === 'problem');
+  assert.equal(isKeyElsewhere(statusAfterFlow(step.result, null)), true);
+  // One confirmation covers the confirmed epoch, never a later one.
+  assert.deepEqual([3, 4].map((e) => rotateAllowedAt({ mayRotate: false, replaceEpoch: 3 }, e)), [true, false]);
+  assert.equal(rotateAllowedAt({ mayRotate: false }, 3), false);
+  // A user-confirmed new key keeps its confirmation across its own retries.
+  assert.deepEqual(resumePlanOpts({ isPrivate: false, known: false, replaceEpoch: 3 }), { isPrivate: false, known: false, earlyUse: false, replaceEpoch: 3 });
 });
 
 test('planCover: publish only with our pair; legacy rotates only where allowed; public no-op', () => {
@@ -239,7 +263,8 @@ test('W-C: status → message; a public channel whose epoch the node lacks says 
   assert.equal(statusMessageKey({ state: 'problem', code: 'no_rotate', detail: 'node_lagging' }), 'e2e_channel_key_node_behind');
   assert.equal(statusMessageKey({ state: 'problem', code: 'node_lagging_unrecoverable' }), 'e2e_channel_key_node_behind');
   assert.equal(statusMessageKey({ state: 'problem', code: 'epoch_too_high' }), 'e2e_channel_key_node_behind');
-  assert.equal(statusMessageKey({ state: 'problem', code: 'no_rotate', detail: 'escalate' }), 'e2e_channel_key_failed');
+  assert.equal(statusMessageKey({ state: 'problem', code: 'no_rotate', detail: 'escalate' }), 'e2e_channel_key_elsewhere');
+  assert.equal(statusMessageKey({ state: 'problem', code: 'no_rotate', detail: 'split' }), 'e2e_channel_key_elsewhere');
   assert.equal(statusMessageKey({ state: 'problem', code: 'failed' }), 'e2e_channel_key_failed');
 });
 

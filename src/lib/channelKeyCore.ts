@@ -471,20 +471,28 @@ export class MissFetchLimiter {
 /** A failed node-highest read is not retried for this long (B2: no re-query per rendered message). */
 export const NODE_HIGHEST_FAIL_TTL_MS = 30_000;
 
-/** A NEWER epoch than our best exists on the node: what now? */
+/**
+ * A NEWER epoch than our best exists on the node: what now? A channel that does
+ * not rotate never replaces a key: with an older key at hand that one stays the
+ * candidate (as on desktop — anyone may publish an epoch in a public channel),
+ * without any key it is `elsewhere`: another device or member has to hand it over.
+ */
 export function planNewerLatest(i: {
-  latestState: KeyCommitmentInfo['state']; fetchedKey: boolean; haveBest: boolean; canEstablish: boolean;
-}): 'use-fetched' | 'adopt' | 'keep' {
+  latestState: KeyCommitmentInfo['state']; fetchedKey: boolean; haveBest: boolean; canEstablish: boolean; rotateAllowed: boolean;
+}): 'use-fetched' | 'adopt' | 'elsewhere' | 'keep' {
   if (i.fetchedKey) return 'use-fetched';
+  if (i.latestState === 'arbitrated' && !i.rotateAllowed) return i.haveBest ? 'keep' : 'elsewhere';
   if (i.latestState === 'arbitrated' && (i.haveBest || !i.canEstablish)) return 'adopt';
   return 'keep';
 }
 
 /** Seeding when we hold no key at all (`canEstablish` already true). */
 export function planSeed(i: {
-  latestState: KeyCommitmentInfo['state']; latestEpoch: number; target: number;
-}): { do: 'adopt'; epoch: number } | { do: 'seed'; epoch: number; gated: boolean } {
-  if (i.latestState === 'arbitrated' && i.latestEpoch >= i.target) return { do: 'adopt', epoch: i.latestEpoch };
+  latestState: KeyCommitmentInfo['state']; latestEpoch: number; target: number; rotateAllowed: boolean;
+}): { do: 'adopt'; epoch: number } | { do: 'elsewhere'; epoch: number } | { do: 'seed'; epoch: number; gated: boolean } {
+  if (i.latestState === 'arbitrated' && i.latestEpoch >= i.target) {
+    return { do: i.rotateAllowed ? 'adopt' : 'elsewhere', epoch: i.latestEpoch };
+  }
   // Past a LEGACY epoch nobody can cover any more: open the next one, GATED
   // (the caller spends the slot only when the flow really starts).
   if (i.latestState === 'legacy' && i.latestEpoch >= i.target) return { do: 'seed', epoch: i.latestEpoch + 1, gated: true };
@@ -519,10 +527,13 @@ export function resumeOpts(p: { isPrivate?: boolean; known?: boolean }, holdsKey
  * `beforeStart` (heal-ledger write): those belong to the plan's real start; a
  * resume replaying them would spend a gate slot / record a heal attempt per
  * retry, or be refused by the gate and leave the pending epoch unfinished.
- * Never early use.
+ * Never early use. A user-confirmed new key (`replaceEpoch`) stays confirmed for
+ * its own retries.
  */
-export function resumePlanOpts(o: { isPrivate: boolean; known: boolean }): { isPrivate: boolean; known: boolean; earlyUse: false } {
-  return { isPrivate: o.isPrivate, known: o.known, earlyUse: false };
+export function resumePlanOpts(
+  o: { isPrivate: boolean; known: boolean; replaceEpoch?: number },
+): { isPrivate: boolean; known: boolean; earlyUse: false; replaceEpoch?: number } {
+  return { isPrivate: o.isPrivate, known: o.known, earlyUse: false, ...(o.replaceEpoch !== undefined ? { replaceEpoch: o.replaceEpoch } : {}) };
 }
 
 // --- Status + message ----------------------------------------------------------------------------
@@ -548,16 +559,27 @@ export function statusAfterFlow(
 }
 
 /**
+ * The channel has a key this device did not get, and the channel does not
+ * rotate. The same status a flow ends with when it refuses to replace the key
+ * (`stepFor`: `escalate` without `rotateAllowed`; `split`: nodes disagree on it).
+ */
+export const KEY_ELSEWHERE: ChannelKeyStatus = { state: 'problem', code: 'no_rotate', detail: 'escalate' };
+export function isKeyElsewhere(st: ChannelKeyStatus): boolean {
+  return st.state === 'problem' && st.code === 'no_rotate' && (st.detail === 'escalate' || st.detail === 'split');
+}
+
+/**
  * The i18n key the screen shows for a status (null = nothing). A node that
  * cannot carry this channel's key (epoch too far, unrecoverable lag, or a
  * PUBLIC channel whose held epoch the node lacks — no rotation allowed there)
  * maps to "switch to another node"; everything else is retried by the next send.
  */
 export function statusMessageKey(st: ChannelKeyStatus):
-  | 'e2e_channel_rekeying' | 'e2e_channel_key_node_behind' | 'e2e_channel_key_failed'
+  | 'e2e_channel_rekeying' | 'e2e_channel_key_node_behind' | 'e2e_channel_key_failed' | 'e2e_channel_key_elsewhere'
   | 'pq_node_mismatch' | 'pq_node_needs_update' | 'pq_wrap_refused' | null {
   if (st.state === 'idle') return null;
   if (st.state === 'rekeying') return 'e2e_channel_rekeying';
+  if (isKeyElsewhere(st)) return 'e2e_channel_key_elsewhere';
   // Post-quantum wrap gate (0.62.0): this node can't / mustn't take our wraps.
   if (st.detail === 'pq_mismatch') return 'pq_node_mismatch';
   if (st.detail === 'pq_node_update') return 'pq_node_needs_update';

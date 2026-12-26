@@ -79,6 +79,11 @@ export function mayRotate(channelId: number, hasPin: boolean): boolean {
   return hasPin || isPrivateRangeId(channelId);
 }
 
+/** May a flow leave `epoch`? A user confirmation covers the confirmed epoch, never a later one. */
+export function rotateAllowedAt(req: { mayRotate: boolean; replaceEpoch?: number }, epoch: number): boolean {
+  return req.mayRotate || (req.replaceEpoch !== undefined && epoch <= req.replaceEpoch);
+}
+
 /** The floor this app enforces: the node's floor only where rotation is allowed. */
 export function effectiveFloor(channelId: number, floor: number, hasPin: boolean): number {
   if (!Number.isSafeInteger(floor) || floor <= 0) return 0;
@@ -285,6 +290,8 @@ export interface EpochRequest {
   epochKnownToExist: boolean;
   /** Rotation allowed for this channel ({@link mayRotate}). */
   mayRotate: boolean;
+  /** The user confirmed replacing the key of THIS epoch (and older ones) although `mayRotate` is false. */
+  replaceEpoch?: number;
   /** Persisted with the epoch so a restart resumes with the same target mode (W4). */
   isPrivate?: boolean;
   /** First key of a brand-new channel (creator is the only member): wire `onUnconfirmed`. */
@@ -335,7 +342,8 @@ export function buildEstablishDeps(io: EpochIo, st: AccountEpochState, epoch: nu
     targetCount: req.targetCount,
     epochKnownToExist: req.epochKnownToExist,
     highestEpochSeen: st.evidence.highest(io.channelId),
-    escalationGate: st.gate,
+    // A move that will be refused must not spend the slot a confirmed one needs.
+    escalationGate: rotateAllowedAt(req, epoch) ? st.gate : undefined,
     log: (step: string, data?: Record<string, unknown>) => io.log(`epoch: ${step}`, { channelId: io.channelId, epoch, ...data }),
     onUnconfirmed: req.earlyUse
       ? (u: UnconfirmedEpochKey) => {
@@ -501,7 +509,7 @@ export async function runEpochFlow(
     }
     io.log('epoch: outcome', { channelId: io.channelId, epoch, kind: out.kind, reason: (out as { reason?: string }).reason });
     if (out.kind === 'established' || out.kind === 'adopted') st.evidence.note(io.channelId, out.epoch);
-    const step = stepFor(out, req.mayRotate);
+    const step = stepFor(out, rotateAllowedAt(req, epoch));
     if (step.do === 'result') {
       if (step.clear) await st.establishing.clear(st.wallet, io.channelId, epoch);
       return step.result;

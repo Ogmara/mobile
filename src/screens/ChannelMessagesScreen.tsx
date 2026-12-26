@@ -57,13 +57,14 @@ import {
   markChannelKeyStale,
   getChannelKeyStatus,
   subscribeChannelKeyStatus,
+  createNewChannelKey,
   channelDevicesNeedingUpdate,
   onChannelDevicesNeedingUpdate,
   type DmDisplay,
   type ChannelKeyStatus,
 } from '../lib/channelCrypto';
 import { chatErrorKey } from '../lib/chatErrors';
-import { statusMessageKey } from '../lib/channelKeyCore';
+import { statusMessageKey, isKeyElsewhere } from '../lib/channelKeyCore';
 import { encryptAndUploadFile, base64ToBytes, MAX_ENCRYPTED_MEDIA_BYTES } from '../lib/mediaCrypto';
 import {
   resolveIsEncrypted, resolveCoverType, shouldAutoJoinEncryptedChannel, isChanMetaResolvedFor, isChannelRecordUsable, type ChanMetaKey,
@@ -83,6 +84,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { ChatStackParamList } from '../navigation/types';
 import type { PayloadButtonRow } from '../lib/payloadDecoder';
 import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
+import { showAlert } from '../components/AlertHost';
 import NoAccountNotice from '../components/NoAccountNotice';
 import { navigateAnywhere } from '../lib/crossTabNav';
 
@@ -1540,6 +1542,10 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
           showInfo(t('chat_send'), t('e2e_channel_rekeying'));
           return;
         }
+        if (built === 'key_elsewhere') {
+          showInfo(t('chat_send'), t('e2e_channel_key_elsewhere'));
+          return;
+        }
         const r = await client.sendMessageEnvelope(built);
         sentMsgId = r.msg_id;
       } else {
@@ -1620,11 +1626,33 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
       if (built === 'rekeying') {
         throw new Error(t('e2e_channel_rekeying'));
       }
+      if (built === 'key_elsewhere') {
+        throw new Error(t('e2e_channel_key_elsewhere'));
+      }
       await client.sendMessageEnvelope(built);
       return;
     }
     await client.pressButton(origin, command);
   }, [client, isEncrypted, canEstablishKey, encFloor, isPrivate, t, chanMetaResolved, channelId]);
+
+  /** Everyone who has the channel key is gone: replace it, only after the user confirmed. */
+  const handleCreateNewKey = useCallback(() => {
+    const wallet = walletAddress;
+    if (!chanMetaResolved || !wallet) return;
+    showAlert(t('e2e_channel_key_create_new'), t('e2e_channel_key_create_new_confirm'), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('e2e_channel_key_create_new'),
+        style: 'destructive',
+        // Bound to the account the dialog was about.
+        onPress: () => {
+          void createNewChannelKey(channelId, isPrivate, wallet).then((started) => {
+            if (!started) showInfo(t('e2e_channel_key_create_new'), t('e2e_channel_key_failed'));
+          });
+        },
+      },
+    ]);
+  }, [chanMetaResolved, walletAddress, t, channelId, isPrivate, showInfo]);
 
   const handleReply = useCallback((msg: ExtendedEnvelope) => {
     const d = decodedRef.current.get(chanCacheId(msg));
@@ -1883,7 +1911,7 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
               {isPrivate ? t('e2e_encrypted_badge') : t('e2e_public_by_design')}
             </Text>
           )}
-          {isEncrypted && keyStatus.state !== 'idle' && (
+          {isEncrypted && keyStatus.state !== 'idle' && !isKeyElsewhere(keyStatus) && (
             <Text
               style={{ color: keyStatus.state === 'problem' ? colors.error : colors.textSecondary, fontSize: fontSize.xs }}
               numberOfLines={2}
@@ -1921,6 +1949,16 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
             loading={joiningFromLink}
             onPress={() => { void handleJoinFromLink(); }}
           />
+        </View>
+      )}
+
+      {/* The channel has a key this device did not get yet: wait, or (confirmed) replace it. */}
+      {isEncrypted && isKeyElsewhere(keyStatus) && (
+        <View style={[styles.joinBar, { backgroundColor: colors.bgSecondary, borderBottomColor: colors.border }]}>
+          <Text style={{ color: colors.textPrimary, fontSize: fontSize.sm, flex: 1 }}>
+            {t('e2e_channel_key_elsewhere')}
+          </Text>
+          <Button size="sm" label={t('e2e_channel_key_create_new')} onPress={handleCreateNewKey} />
         </View>
       )}
 

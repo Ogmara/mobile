@@ -5,6 +5,22 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.0] - 2026-12-26
+
+### Fixed
+
+- **"A member's device needs an app update" was shown without a reason.** The member list of a
+  channel can hold a leftover entry of a device that joined before it was linked to its wallet.
+  Such entries are now ignored.
+- **A missing channel key showed "could not be set up yet"** when this device had just not received
+  it in a public channel. The app now says so, and that your other device or a member who has the
+  key can pass it on.
+
+### Added
+
+- **"Create a new key"** for the case that nobody who has the key of a public channel comes back.
+  It asks first, because all members then need the new key.
+
 ## [0.64.4] - 2026-12-26
 
 ### Added

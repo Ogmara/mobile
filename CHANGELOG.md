@@ -5,6 +5,15 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.4] - 2026-12-27
+
+### Fixed
+
+- **The wallet said "Couldn't load balances" on a network with broken IPv6.** The app waited without end for the
+  first address of a server that has both IPv4 and IPv6. It now tries IPv4 first, waits at most five seconds for a
+  connection to each address and then takes the next one. This covers all requests, images and live connections:
+  prices, tips and transfers were affected too.
+
 ## [0.65.3] - 2026-12-27
 
 ### Fixed

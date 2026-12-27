@@ -54,6 +54,7 @@ export const linkingConfig = {
       },
     },
     DmTab: {
+      initialRouteName: 'DmList',
       screens: {
         DmList: 'dms',
         DmConversation: 'dm/:address',
@@ -61,6 +62,7 @@ export const linkingConfig = {
     },
     SearchTab: 'search',
     MoreTab: {
+      initialRouteName: 'Settings',
       screens: {
         Settings: 'settings',
         Wallet: 'wallet',

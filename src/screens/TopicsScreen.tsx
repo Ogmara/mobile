@@ -102,7 +102,7 @@ export default function TopicsScreen() {
         group: undefined,
         topics: undefined,
         ...params,
-      });
+      }, { pop: true }); // back to the open feed, not a second one on top
     },
     [navigation],
   );

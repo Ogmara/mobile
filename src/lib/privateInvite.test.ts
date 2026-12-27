@@ -406,7 +406,7 @@ test('isKnownPrivateMember: positive evidence only', () => {
 
 test('channelInvitePushRoute: opens the join screen for a valid channel id only', () => {
   assert.deepEqual(channelInvitePushRoute({ type: 'channel_invite', channel_id: String(CID), sender: OTHER }), {
-    screen: 'ChatTab', params: { screen: 'ChannelJoin', params: { channelId: CID } },
+    screen: 'ChatTab', params: { screen: 'ChannelJoin', initial: false, params: { channelId: CID } },
   });
   assert.deepEqual(channelInvitePushRoute({ type: 'channel_invite', channel_id: 42 })?.params.params, { channelId: 42 });
   // negative controls

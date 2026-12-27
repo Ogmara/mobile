@@ -96,3 +96,29 @@ export function popToOpenScreen<T>(action: T): T {
     },
   };
 }
+
+/**
+ * The `navigate` arguments for a quick-menu entry: a screen of the More tab,
+ * with Settings kept underneath. Without `initial: false` the entry became the
+ * bottom of a More tab not opened before, and "back to the top" ended there.
+ */
+export function menuRoute(screen: string): [string, object] {
+  return ['MoreTab', { screen, initial: false }];
+}
+
+/**
+ * A tab was pressed: go back to that tab's first screen and close what is above it.
+ * Without `pop` each press added another copy, and the hidden channels underneath
+ * went on marking their messages as read. Coming from another tab, the first
+ * screen keeps its params (the News topic filter); pressed again, it drops them.
+ *
+ * The library's own handling is switched off. It runs after this one and
+ * navigates with the tab's params from BEFORE the press, so the screen opened
+ * last from outside (the quick menu's Accounts) came back over the first one.
+ */
+export function openTabRoot(
+  navigation: Pick<NavLike, 'navigate'> & { isFocused: () => boolean }, tab: string, root: string, event: { preventDefault: () => void },
+): void {
+  event.preventDefault();
+  navigation.navigate(tab, { screen: root, pop: true, initial: false, merge: !navigation.isFocused() });
+}

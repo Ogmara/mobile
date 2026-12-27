@@ -56,6 +56,7 @@ import CreateChannelScreen from '../screens/CreateChannelScreen';
 import ChannelAdminScreen from '../screens/ChannelAdminScreen';
 import ChannelJoinScreen from '../screens/ChannelJoinScreen';
 import FollowListScreen from '../screens/FollowListScreen';
+import { menuRoute, openTabRoot } from '../lib/crossTabNav';
 import NotificationsScreen from '../screens/NotificationsScreen';
 import UserProfileScreen from '../screens/UserProfileScreen';
 
@@ -170,6 +171,9 @@ function MoreTab() {
 const MORE_STACK_SCREENS_WITH_OWN_HEADER = [
   'Bookmarks',
   'Addressbook',
+  'Accounts',
+  'AddAccount',
+  'EditProfile',
   'WalletBalance',
   'Receive',
   'TokenDetail',
@@ -209,11 +213,11 @@ export default function TabNavigator({ startScreen }: Props) {
   const nav = useNavigation<any>();
 
   const menuItems = [
-    { icon: 'notifications-outline' as const, label: t('nav_notifications'), onPress: () => nav.navigate('MoreTab', { screen: 'Notifications' }) },
-    { icon: 'bookmarks-outline' as const, label: t('news_bookmark'), onPress: () => nav.navigate('MoreTab', { screen: 'Bookmarks' }) },
-    { icon: 'book-outline' as const, label: t('nav_addressbook'), onPress: () => nav.navigate('MoreTab', { screen: 'Addressbook' }) },
-    { icon: 'people-outline' as const, label: t('accounts_title'), onPress: () => nav.navigate('MoreTab', { screen: 'Accounts' }) },
-    { icon: 'wallet-outline' as const, label: t('settings_wallet'), onPress: () => nav.navigate('MoreTab', { screen: 'WalletBalance' }) },
+    { icon: 'notifications-outline' as const, label: t('nav_notifications'), onPress: () => nav.navigate(...menuRoute('Notifications')) },
+    { icon: 'bookmarks-outline' as const, label: t('news_bookmark'), onPress: () => nav.navigate(...menuRoute('Bookmarks')) },
+    { icon: 'book-outline' as const, label: t('nav_addressbook'), onPress: () => nav.navigate(...menuRoute('Addressbook')) },
+    { icon: 'people-outline' as const, label: t('accounts_title'), onPress: () => nav.navigate(...menuRoute('Accounts')) },
+    { icon: 'wallet-outline' as const, label: t('settings_wallet'), onPress: () => nav.navigate(...menuRoute('WalletBalance')) },
   ];
 
   const headerRight = () => (
@@ -262,7 +266,7 @@ export default function TabNavigator({ startScreen }: Props) {
           ),
         })}
         listeners={({ navigation: tabNav }) => ({
-          tabPress: () => { tabNav.navigate('NewsTab', { screen: 'NewsFeed' }); },
+          tabPress: (e) => openTabRoot(tabNav, 'NewsTab', 'NewsFeed', e),
         })}
       />
       <Tab.Screen
@@ -279,7 +283,7 @@ export default function TabNavigator({ startScreen }: Props) {
           ),
         })}
         listeners={({ navigation: tabNav }) => ({
-          tabPress: () => { tabNav.navigate('ChatTab', { screen: 'ChannelList' }); },
+          tabPress: (e) => openTabRoot(tabNav, 'ChatTab', 'ChannelList', e),
         })}
       />
       <Tab.Screen
@@ -296,7 +300,7 @@ export default function TabNavigator({ startScreen }: Props) {
           ),
         })}
         listeners={({ navigation: tabNav }) => ({
-          tabPress: () => { tabNav.navigate('DmTab', { screen: 'DmList' }); },
+          tabPress: (e) => openTabRoot(tabNav, 'DmTab', 'DmList', e),
         })}
       />
       <Tab.Screen
@@ -313,7 +317,7 @@ export default function TabNavigator({ startScreen }: Props) {
           ),
         })}
         listeners={({ navigation: tabNav }) => ({
-          tabPress: () => { tabNav.navigate('SearchTab', { screen: 'SearchHome' }); },
+          tabPress: (e) => openTabRoot(tabNav, 'SearchTab', 'SearchHome', e),
         })}
       />
       <Tab.Screen
@@ -330,10 +334,7 @@ export default function TabNavigator({ startScreen }: Props) {
           ),
         })}
         listeners={({ navigation: tabNav }) => ({
-          tabPress: (e) => {
-            // Reset MoreStack to Settings when tab is pressed
-            tabNav.navigate('MoreTab', { screen: 'Settings' });
-          },
+          tabPress: (e) => openTabRoot(tabNav, 'MoreTab', 'Settings', e),
         })}
       />
     </Tab.Navigator>

@@ -5,6 +5,19 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.3] - 2026-12-27
+
+### Fixed
+
+- **The app hardly reacted for minutes after switching to an account the node did not know yet.** Such an account
+  has to solve a puzzle once per node. The app now loads news and channels meanwhile and solves it about
+  five times faster (`@ogmara/sdk` 0.77.1).
+- **A second new account on the same connection could not write**, because the app took the first one's puzzle for its own.
+- **A tab could show the page opened last from the menu instead of its first page**, for example Accounts instead of
+  Settings. The same happened with posts, channels and conversations opened from a link, a notification or another
+  tab. Back from such a page now leads to the tab's first page.
+- Accounts, Add account and Edit profile no longer show a second header saying "Settings".
+
 ## [0.65.2] - 2026-12-27
 
 ### Fixed

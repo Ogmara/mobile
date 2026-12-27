@@ -5,8 +5,8 @@
  */
 import { vaultDefinitelyEmpty } from './vault';
 
-/** The account-creation route (create / import): the single-wallet onboarding screen. */
-export const ACCOUNT_SETUP_ROUTE = { screen: 'MoreTab', params: { screen: 'Wallet' } } as const;
+/** The account-creation route (create / import): the single-wallet onboarding screen, with Settings underneath. */
+export const ACCOUNT_SETUP_ROUTE = { screen: 'MoreTab', params: { screen: 'Wallet', initial: false } } as const;
 
 /**
  * Whether this device holds no account at all. A storage error reads as

@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { StackRouter, CommonActions } from '@react-navigation/routers';
 import { getActionFromState, getStateFromPath } from '@react-navigation/core';
 import { linkingConfig } from './deepLinkPaths.ts';
-import { popToOpenScreen, crossTabRoute, navigateAnywhere, ONE_INSTANCE_SCREENS, SCREEN_HOME_TAB } from './crossTabNav.ts';
+import { popToOpenScreen, crossTabRoute, navigateAnywhere, menuRoute, openTabRoot, ONE_INSTANCE_SCREENS, SCREEN_HOME_TAB } from './crossTabNav.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const nav = readFileSync(join(ROOT, 'navigation/TabNavigator.tsx'), 'utf8');
@@ -169,4 +169,91 @@ test('links are never turned into an action without popToOpenScreen', () => {
   const src = readFileSync(join(ROOT, 'lib/deepLinks.ts'), 'utf8');
   const calls = [...src.matchAll(/(\w+\()?getActionFromState\(/g)].map((m) => m[1]);
   assert.deepEqual(calls, ['popToOpenScreen(', 'popToOpenScreen(']);
+});
+
+// The library's own tab handling ran after ours and reopened the screen the quick
+// menu had opened last: Accounts appeared instead of Settings.
+test('a pressed tab shows its first screen, not the one the menu opened last', () => {
+  const opts = { routeNames: ['Settings', 'Accounts'], routeParamList: {}, routeGetIdList: {} } as any;
+  const router = StackRouter({});
+  let state: any = null;
+  let focused = true;
+  let prevented = 0;
+  // What useNavigationBuilder does in the tab's stack with nested params.
+  const navigate = (tab: string, p: any) => {
+    assert.equal(tab, 'MoreTab');
+    if (!state) {
+      state = router.getInitialState(opts);
+      if (p.initial !== false) state = { ...state, index: 0, routes: [{ key: 'first', name: p.screen }] };
+    }
+    state = router.getStateForAction(
+      state, (CommonActions.navigate as any)({ name: p.screen, params: p.params, pop: p.pop, merge: p.merge }), opts);
+  };
+  const names = () => state.routes.map((r: any) => r.name);
+  const press = () => openTabRoot(
+    { navigate, isFocused: () => focused }, 'MoreTab', 'Settings', { preventDefault: () => { prevented++; } });
+
+  navigate(...(menuRoute('Accounts') as [string, any]));
+  assert.deepEqual(names(), ['Settings', 'Accounts']);
+  press();
+  assert.deepEqual(names(), ['Settings']);
+  press();
+  assert.deepEqual(names(), ['Settings']);
+
+  // Nothing piles up, however often the user goes back and forth.
+  for (let i = 0; i < 3; i++) {
+    navigate(...(menuRoute('Accounts') as [string, any]));
+    press();
+    assert.deepEqual(names(), ['Settings']);
+  }
+  assert.equal(prevented, 5);
+
+  // The first screen's own params (News: the topic filter) outlast a visit to another tab.
+  navigate('MoreTab', { screen: 'Settings', params: { tag: 'klever' }, initial: false });
+  focused = false;
+  press();
+  assert.equal(state.routes[0].params?.tag, 'klever');
+  focused = true;
+  press();
+  assert.equal(state.routes[0].params?.tag, undefined);
+  assert.deepEqual(names(), ['Settings']);
+});
+
+test('every tab and menu entry goes through the shared helpers', () => {
+  assert.equal([...nav.matchAll(/tabPress: \(e\) => openTabRoot\(tabNav, '\w+', '\w+', e\)/g)].length, 5);
+  assert.equal([...nav.matchAll(/tabPress:/g)].length, 5);
+  assert.doesNotMatch(nav, /nav\.navigate\('MoreTab'/);
+});
+
+// A screen opened from outside its tab must not become the tab's bottom screen.
+test('every route into another tab keeps that tab\'s first screen underneath', () => {
+  const files = ['screens', 'lib', 'components', 'context', 'navigation'].flatMap((d) =>
+    readdirSync(join(ROOT, d)).filter((f) => /\.tsx?$/.test(f) && !f.includes('.test.')).map((f) => join(ROOT, d, f)));
+  files.push(join(ROOT, '../App.tsx'));
+  let seen = 0;
+  for (const f of files) {
+    const src = readFileSync(f, 'utf8');
+    // `{ screen: 'XTab', params: { screen: … } }` and `navigate('XTab', { screen: … })`.
+    for (const m of src.matchAll(/(?:screen: '\w+Tab',\s*params:|navigate\('\w+Tab'(?: as any)?,)\s*\{([\s\S]{0,160})/g)) {
+      seen++;
+      assert.match(m[1], /initial: false/, `${f}: ${m[0].slice(0, 80)}`);
+    }
+  }
+  assert.ok(seen >= 6, `only ${seen} routes found`);
+  for (const [tab, cfg] of Object.entries(linkingConfig.screens)) {
+    if (typeof cfg === 'object') assert.ok('initialRouteName' in cfg, `links into ${tab}`);
+  }
+});
+
+test('a screen of the More tab with its own header hides the tab header', () => {
+  const own = nav.match(/MORE_STACK_SCREENS_WITH_OWN_HEADER = \[([\s\S]*?)\]/)![1];
+  for (const m of nav.matchAll(/<MoreStack\.Screen name="(\w+)"[^\n]*headerShown: true/g)) {
+    assert.ok(own.includes(`'${m[1]}'`), m[1]);
+  }
+});
+
+test('a tab\'s first screen is never opened a second time on top', () => {
+  assert.match(readFileSync(join(ROOT, '../App.tsx'), 'utf8'), /navigate\('ChannelList', undefined, \{ pop: true \}\)/);
+  const topics = readFileSync(join(ROOT, 'screens/TopicsScreen.tsx'), 'utf8');
+  assert.match(topics, /navigate\('NewsFeed', \{[\s\S]{0,200}?\}, \{ pop: true \}\)/);
 });

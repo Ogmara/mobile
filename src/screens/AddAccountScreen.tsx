@@ -17,8 +17,8 @@ import SegmentedControl from '../components/SegmentedControl';
 import KeyboardAwareView from '../components/KeyboardAwareView';
 import { setPendingRoute, clearPendingRoute } from '../lib/pendingRoute';
 
-/** Where the user lands after adding an account: back on Accounts. */
-const ACCOUNTS_ROUTE = { screen: 'MoreTab', params: { screen: 'Accounts' } };
+/** Where the user lands after adding an account: back on Accounts, with Settings underneath. */
+const ACCOUNTS_ROUTE = { screen: 'MoreTab', params: { screen: 'Accounts', initial: false } };
 
 export default function AddAccountScreen() {
   const { colors } = useTheme();

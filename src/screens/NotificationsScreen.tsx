@@ -121,6 +121,7 @@ export default function NotificationsScreen({ navigation }: Props) {
           try { node = m[2] ? decodeURIComponent(m[2]) : undefined; } catch { node = undefined; }
           navigation.navigate('ChatTab' as any, {
             screen: 'ChannelJoin',
+            initial: false, // the channel list stays underneath
             params: node ? { channelId: Number(m[1]), node } : { channelId: Number(m[1]) },
           } as any);
         }

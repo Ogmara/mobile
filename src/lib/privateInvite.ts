@@ -353,12 +353,12 @@ export function isKnownPrivateMember(
  */
 export function channelInvitePushRoute(
   data: Record<string, unknown>,
-): { screen: 'ChatTab'; params: { screen: 'ChannelJoin'; params: { channelId: number } } } | null {
+): { screen: 'ChatTab'; params: { screen: 'ChannelJoin'; initial: false; params: { channelId: number } } } | null {
   if (data?.type !== 'channel_invite') return null;
   const raw = data.channel_id;
   const s = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw : '';
   if (!/^\d{1,16}$/.test(s)) return null;
   const channelId = Number(s);
   if (!Number.isSafeInteger(channelId) || channelId <= 0) return null;
-  return { screen: 'ChatTab', params: { screen: 'ChannelJoin', params: { channelId } } };
+  return { screen: 'ChatTab', params: { screen: 'ChannelJoin', initial: false, params: { channelId } } };
 }

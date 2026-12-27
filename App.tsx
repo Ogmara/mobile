@@ -247,7 +247,7 @@ function AppContent() {
         | undefined;
       if (current?.name === 'ChannelMessages' && current.params?.channelId === channelId) {
         // @ts-expect-error — dynamic navigation
-        navigationRef.current?.navigate('ChannelList');
+        navigationRef.current?.navigate('ChannelList', undefined, { pop: true });
       }
       // This is the REAL-TIME revocation signal for a kick/ban/delete — the
       // fetch-level `isAccessRevokedError` handling in ChannelMessagesScreen

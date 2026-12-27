@@ -516,20 +516,6 @@ export async function claimRewards(assetId: string): Promise<string> {
   return buildSignBroadcast([{ type: 9, payload: { claimType: 0, id: assetId } }]);
 }
 
-/**
- * Delegate signing authority to a device key on-chain: always every
- * permission and no expiry. A linked device acts with the wallet's full
- * identity on L2, and nodes (l2-node 0.158.0+) do not link a device whose
- * delegation is limited, so there is nothing narrower to offer.
- * Cost: about 10 KLV in Klever network fees.
- */
-export async function delegateDevice(devicePubKeyHex: string): Promise<string> {
-  return invokeContract({
-    functionName: 'delegateDevice',
-    args: [publicKeyArg(devicePubKeyHex.toLowerCase()), numberToHex(0x07), numberToHex(0)],
-  });
-}
-
 /** Whether `wallet` has an unrevoked on-chain delegation under exactly this spelling. */
 async function hasUnrevokedDelegation(wallet: string, key: string): Promise<boolean> {
   const provider = PROVIDERS[await getKleverNetwork()];

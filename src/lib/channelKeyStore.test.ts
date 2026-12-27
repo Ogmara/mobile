@@ -198,8 +198,23 @@ test('alternates + conflict: a second trusted key never replaces a confirmed one
   assert.equal(s.isConfirmed(S, 2, K(1)), false);
   assert.equal(s.anyConfirmed(S, 2), false);
   assert.equal(s.sendKey(S, 2), null, 'not sent under until re-checked');
+  assert.equal(s.latestBounded(S, 2)?.key[0], 1, 'still the one to check');
+  // This node settled on key 2 and we hold it as final too: send and cover with that one.
+  s.putEstablished(S, 2, K(2), pairOf(2, K(2), 5), true, 1);
+  assert.equal(s.sendKey(S, 2)?.key[0], 2);
+  assert.equal(s.latestBounded(S, 2)?.key[0], 2);
+  // Back on the first node: nothing is sent before it was asked.
+  s.forgetNode();
+  assert.equal(s.sendKey(S, 2), null);
+  assert.equal(s.anyConfirmed(S, 2), false);
   assert.equal(s.notePairMatch(S, 2, K(1), pairOf(2, K(1)), true, 1), 'trusted');
   assert.equal(s.isConfirmed(S, 2, K(1)), true);
+  assert.equal(s.isConfirmed(S, 2, K(2)), false, 'it lost here');
+  assert.equal(s.sendKey(S, 2)?.key[0], 1, 'the node takes key 1 again');
+  // A refused key that is adopted once more is usable again.
+  s.markLost(S, 2, K(1));
+  s.putEstablished(S, 2, K(1), pairOf(2, K(1)), true, 1);
+  assert.equal(s.sendKey(S, 2)?.key[0], 1);
   const k = s.keysAt(S, 2)[0]!;
   k.fill(0);
   assert.equal(s.keysAt(S, 2)[0]![0], 1, 'copies: byte comparison, not references');

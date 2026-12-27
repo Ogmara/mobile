@@ -219,6 +219,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     clientRef.current = c;
     setClient(c);
     setCryptoClient(c);
+    void import('../lib/channelCrypto').then((m) => m.noteNodeChanged()).catch(() => undefined);
     // Device-enc bindings are per node: publish on this one too, so peers can wrap
     // keys to this device here. Idempotent and registry-verified.
     if (c && signerRef.current) void rebindDeviceEnc().catch((e) => debugLog('warn', 'enc binding failed', e));

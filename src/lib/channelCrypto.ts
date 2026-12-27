@@ -353,10 +353,23 @@ const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean =>
 const establishing = new Map<number, Promise<EpochFlowResult>>();
 /** Which `(target, device)` we've wrapped the key to, per `${scopeHex}:${epoch}`. */
 const wrappedToDevices = new Map<string, Set<string>>();
+/** Raised by {@link noteNodeChanged}: a cover pass for the old node must not record its coverage for the new one. */
+let nodeGeneration = 0;
 
 const lastCoverMs = new Map<number, number>();
 /** Early keys (first key of a brand-new channel) per channel while their epoch settles. */
 const earlyKeys = new Map<number, { key: Uint8Array; epoch: number }>();
+
+/**
+ * Another node is in use: what the old one said about our keys, and which
+ * devices it holds wraps for, says nothing about this one.
+ */
+export function noteNodeChanged(): void {
+  nodeGeneration++;
+  keyStore.forgetNode();
+  wrappedToDevices.clear();
+  lastCoverMs.clear();
+}
 
 export function clearChannelKeyCache(): void {
   keyStore.clear();
@@ -1423,6 +1436,7 @@ export async function coverChannelMembers(channelId: number, isPrivate: boolean 
     const entry: KeyEntry = { key: held.key, epoch: held.epoch };
     if (!acct.stillValid()) return;
     const k = ckey(scopeHex, entry.epoch);
+    const nodeGen = nodeGeneration;
     const done = wrappedToDevices.get(k) ?? new Set<string>();
     const targets = await getChannelTargets(acct, channelId, isPrivate, done);
     const missing = targets.filter((t) => !done.has(targetKey(t)));
@@ -1532,7 +1546,7 @@ export async function coverChannelMembers(channelId: number, isPrivate: boolean 
       (tg) => { if (!unwrappable.has(targetKey(tg))) done.add(targetKey(tg)); },
     );
     if (n === null && !acct.stillValid()) throw new AccountChangedError();
-    wrappedToDevices.set(k, done);
+    if (nodeGeneration === nodeGen) wrappedToDevices.set(k, done);
     if (stop) lastCoverMs.set(channelId, Date.now());
     // This node took our wraps again: drop a PQ notice an earlier pass set.
     const cur = getChannelKeyStatus(channelId);

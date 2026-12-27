@@ -762,6 +762,8 @@ export class ChannelKeyStore {
   private readonly ring: ChannelKeyring;
   /** slot → keys whose confirmed pair lost at the node (client state). */
   private readonly lost = new Map<string, Uint8Array[]>();
+  /** slot → the key the node in use reported as the epoch's FINAL winner. */
+  private readonly settled = new Map<string, Uint8Array>();
 
   constructor(generation: () => number, opts: Omit<ChannelKeyringOptions, 'generation'> = {}) {
     this.ring = new ChannelKeyring({ ...opts, generation });
@@ -788,10 +790,12 @@ export class ChannelKeyStore {
     scopeHex: string, epoch: number, key: Uint8Array, pair: ChannelKeyPair, generation: number,
     o: { ownSlot: boolean; nodeHighest: number; final?: boolean },
   ): KeyCacheResult {
-    return this.noteScope(scopeHex, this.put(scopeHex, epoch, key, {
+    const r = this.noteScope(scopeHex, this.put(scopeHex, epoch, key, {
       source: 'wrap', pair, verified: true, final: o.final === true, generation,
       ...(o.ownSlot ? { ownSlot: true } : { maxEpoch: o.nodeHighest + SEND_EPOCH_MARGIN }),
     }));
+    if (o.final === true) this.settle(scopeHex, epoch, key, r);
+    return r;
   }
 
   /** A commitment-less (pre-arbitration) node key (epoch checked with {@link legacyEnvelopeEpoch}), bounded by nodeHighest + 256. */
@@ -815,9 +819,11 @@ export class ChannelKeyStore {
    * author-source put / mark finalises it.
    */
   putEstablished(scopeHex: string, epoch: number, key: Uint8Array, pair: ChannelKeyPair, final: boolean, generation: number): KeyCacheResult {
-    return this.noteScope(scopeHex, this.put(scopeHex, epoch, key, final
+    const r = this.noteScope(scopeHex, this.put(scopeHex, epoch, key, final
       ? { source: 'establish', pair, verified: true, final: true, provisional: false, generation }
       : { source: 'establish', pair, verified: true, provisional: true, generation }));
+    if (final) this.settle(scopeHex, epoch, key, r);
+    return r;
   }
 
 
@@ -830,7 +836,8 @@ export class ChannelKeyStore {
     const r = this.ring.markVerified(scopeHex, epoch, key, pair, { final, generation });
     if (r === 'needs_author_proof') return 'needs_author_proof';
     if (r !== 'verified' && r !== 'promoted') return 'dropped';
-    this.unlose(scopeHex, epoch, key);
+    if (final) this.settle(scopeHex, epoch, key);
+    else this.unlose(scopeHex, epoch, key);
     return this.flags(scopeHex, epoch, key)?.trusted ? 'trusted' : 'untrusted';
   }
 
@@ -840,6 +847,29 @@ export class ChannelKeyStore {
     const l = this.lost.get(s) ?? [];
     if (!l.some((k) => keyEq(k, key))) l.push(key.slice());
     this.lost.set(s, l);
+    const won = this.settled.get(s);
+    if (won && keyEq(won, key)) {
+      won.fill(0);
+      this.settled.delete(s);
+    }
+  }
+
+  /** The node in use reported `key` (held: `r`) as the epoch's FINAL winner: every other key of the slot lost here. */
+  private settle(scopeHex: string, epoch: number, key: Uint8Array, r: KeyCacheResult = 'stored'): void {
+    if (r !== 'stored' && r !== 'mismatch') return;
+    this.unlose(scopeHex, epoch, key);
+    const s = `${scopeHex}:${epoch}`;
+    const copy = key.slice();
+    this.settled.get(s)?.fill(0);
+    this.settled.set(s, copy);
+  }
+
+  /** Another node is in use: what the old one said about our keys does not hold for it. */
+  forgetNode(): void {
+    for (const l of this.lost.values()) for (const k of l) k.fill(0);
+    this.lost.clear();
+    for (const k of this.settled.values()) k.fill(0);
+    this.settled.clear();
   }
 
   private unlose(scopeHex: string, epoch: number, key: Uint8Array): void {
@@ -856,7 +886,26 @@ export class ChannelKeyStore {
   }
 
   private isLost(scopeHex: string, epoch: number, key: Uint8Array): boolean {
-    return this.lost.get(`${scopeHex}:${epoch}`)?.some((k) => keyEq(k, key)) ?? false;
+    const s = `${scopeHex}:${epoch}`;
+    const won = this.settled.get(s);
+    return won ? !keyEq(won, key) : (this.lost.get(s)?.some((k) => keyEq(k, key)) ?? false);
+  }
+
+  /**
+   * Two nodes can settle on different keys for one epoch; the keyring then
+   * holds both as final and keeps the first one it saw on top for good. So a
+   * key must not be used without asking when the node in use refused it, or
+   * when several are final and this node has not named its own yet.
+   */
+  private needsCheck(scopeHex: string, epoch: number, key: Uint8Array): boolean {
+    if (this.isLost(scopeHex, epoch, key)) return true;
+    if (this.settled.has(`${scopeHex}:${epoch}`)) return false;
+    let finals = 0;
+    for (const e of this.ring.entriesAt(scopeHex, epoch)) {
+      if (e.trusted && e.final) finals++;
+      e.key.fill(0);
+    }
+    return finals > 1;
   }
 
   /** Flags of one held key (no key copy is kept), or undefined. */
@@ -882,17 +931,17 @@ export class ChannelKeyStore {
     return this.flags(scopeHex, epoch, key)?.trusted === true;
   }
 
-  /** CONFIRMED = trusted AND node-final AND its pair has not lost since: send / cover / heal grade. */
+  /** CONFIRMED = trusted AND node-final AND nothing to ask the node in use ({@link needsCheck}): send / cover / heal grade. */
   isConfirmed(scopeHex: string, epoch: number, key: Uint8Array): boolean {
     const f = this.flags(scopeHex, epoch, key);
-    return !!f && f.trusted && f.final && !this.isLost(scopeHex, epoch, key);
+    return !!f && f.trusted && f.final && !this.needsCheck(scopeHex, epoch, key);
   }
 
   /** Some key held at the epoch is CONFIRMED. */
   anyConfirmed(scopeHex: string, epoch: number): boolean {
     let ok = false;
     for (const e of this.ring.entriesAt(scopeHex, epoch)) {
-      if (!ok && e.trusted && e.final && !this.isLost(scopeHex, epoch, e.key)) ok = true;
+      if (!ok && e.trusted && e.final && !this.needsCheck(scopeHex, epoch, e.key)) ok = true;
       e.key.fill(0);
     }
     return ok;
@@ -918,9 +967,27 @@ export class ChannelKeyStore {
     return this.ring.epochs(scopeHex).filter((e) => e >= minEpoch);
   }
 
-  /** The highest held epoch ≤ nodeHighest + margin (any key; its primary), or null. */
+  /** The highest held epoch ≤ nodeHighest + margin (any key: {@link notLost}), or null. */
   latestBounded(scopeHex: string, nodeHighest: number): ChannelKeyHeld | null {
-    return this.ring.latestBounded(scopeHex, nodeHighest + SEND_EPOCH_MARGIN);
+    const k = this.ring.latestBounded(scopeHex, nodeHighest + SEND_EPOCH_MARGIN);
+    const use = k && this.notLost(scopeHex, k);
+    if (!k || !use || use === k) return k;
+    k.key.fill(0);
+    return use;
+  }
+
+  /**
+   * `k` itself, or, when this node refused it for another key of the same
+   * epoch, that one if it is held too, trusted and final; else null.
+   */
+  private notLost(scopeHex: string, k: ChannelKeyHeld): ChannelKeyHeld | null {
+    if (!this.isLost(scopeHex, k.epoch, k.key)) return k;
+    let hit: ChannelKeyHeld | null = null;
+    for (const e of this.ring.entriesAt(scopeHex, k.epoch)) {
+      if (!hit && e.trusted && e.final && !this.isLost(scopeHex, k.epoch, e.key)) hit = { ...e, epoch: k.epoch };
+      else e.key.fill(0);
+    }
+    return hit;
   }
 
   /** The highest TRUSTED epoch ≤ nodeHighest + margin (rotation base, heal, evidence), or null. */
@@ -931,16 +998,17 @@ export class ChannelKeyStore {
   /**
    * The key to send / cover under without asking the node: the primary of the
    * highest epoch ≤ nodeHighest + margin that is trusted AND final (user
-   * decision: rotations wait for FINAL) and whose pair has not lost since.
+   * decision: rotations wait for FINAL); null when the node has to be asked first.
    * Never the unverified / legacy fallbacks (all-clients decision: legacy epochs move, gated).
    */
   sendKey(scopeHex: string, nodeHighest: number): ChannelKeyHeld | null {
     const k = this.ring.bestForSend(scopeHex, { finalOnly: true, maxEpoch: nodeHighest + SEND_EPOCH_MARGIN });
-    if (k && this.isLost(scopeHex, k.epoch, k.key)) {
-      k.key.fill(0);
-      return null;
-    }
-    return k;
+    if (!k) return null;
+    const use = this.notLost(scopeHex, k);
+    if (use !== k) k.key.fill(0);
+    if (!use || !this.needsCheck(scopeHex, use.epoch, use.key)) return use;
+    use.key.fill(0);
+    return null;
   }
 
   /**
@@ -1074,8 +1142,7 @@ export class ChannelKeyStore {
   /** Zero and drop everything (sign-out / account switch). */
   clear(): void {
     this.ring.clear();
-    for (const l of this.lost.values()) for (const k of l) k.fill(0);
-    this.lost.clear();
+    this.forgetNode();
     this.scopeSet.clear();
   }
 }

@@ -8,8 +8,9 @@
  * stripped `{ cid, size }` reaches the wire (handled by the SDK encrypted builders).
  *
  * Hermes/RN constraints (no `crypto.subtle`):
- * - Read file bytes from the picked asset's `base64` (ImagePicker `{ base64: true }`).
- * - `encryptFile` / `decryptMedia` are pure-JS (@noble) — safe on Hermes.
+ * - Read file bytes from the picked asset's `uri`. ImagePicker's `base64` exists for
+ *   photos only, never for videos.
+ * - Encryption is pure JS (@noble) and slow on Hermes, so it runs in steps (`mediaCipher.ts`).
  * - Upload: the cipher bytes are posted as a hand-built multipart body with an
  *   `encrypted=1` field (`mediaUpload.ts` / `multipart.ts`; SDK 58's fetch rejects
  *   RN FormData parts).
@@ -21,15 +22,13 @@
  *   the case where disk write/read has some latency).
  */
 
-import { encryptFile, decryptMedia, stripMediaMetadata, type MediaDescriptor } from '@ogmara/sdk';
+import { encryptThumbnail, stripMediaMetadata, type MediaDescriptor } from '@ogmara/sdk';
 import { getCryptoClient } from './cryptoEnv';
-import { uploadMedia, type UploadClient } from './mediaUpload';
+import { decryptMediaInSteps, encryptFileInSteps } from './mediaCipher';
+import { nodeUploadLimit, readLocalFile, uploadMedia, type UploadClient } from './mediaUpload';
+import { isVideo, videoPreview } from './videoPreview';
 import { e2elog } from './e2eDebug';
 import { getCachedMediaUri, putCachedMedia, clearDiskCache } from './mediaDiskCache';
-
-/** Hard cap on the plaintext size we buffer in memory (matches the plaintext-path
- *  50 MB UI cap). Streaming encryption is post-MVP. */
-export const MAX_ENCRYPTED_MEDIA_BYTES = 50 * 1024 * 1024;
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 // Reverse lookup table (char code → 6-bit value) so the codecs stay O(n) on large files.
@@ -79,8 +78,10 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 /** A picked asset's bytes + metadata, normalized for encryption. */
 export interface PickedFile {
-  /** Plaintext bytes (already in memory). */
-  bytes: Uint8Array;
+  /** Local file from the picker. */
+  uri: string;
+  /** Size the picker reports, see `readLocalFile`. */
+  sizeHint?: number;
   /** Real MIME (e.g. `image/png`) — hidden from the node once encrypted. */
   mime: string;
   /** Original filename — hidden from the node once encrypted. */
@@ -92,20 +93,18 @@ export interface PickedFile {
  * the node (`encrypted=1`). Returns a {@link MediaDescriptor} carrying the cid +
  * per-file key/nonce; pass it via `media` on an encrypted send.
  *
- * Throws if the file exceeds {@link MAX_ENCRYPTED_MEDIA_BYTES}, no signer-bound client
+ * Throws if the file exceeds the node's limit, no signer-bound client
  * is available, or the upload fails.
  */
 export async function encryptAndUploadFile(file: PickedFile): Promise<MediaDescriptor> {
-  if (file.bytes.length > MAX_ENCRYPTED_MEDIA_BYTES) {
-    throw new Error('FILE_TOO_LARGE');
-  }
   const client = getCryptoClient();
   if (!client) throw new Error('crypto client unavailable');
 
   // Private photo data (place, time, device) goes first: every recipient can
   // decrypt the file, and the node can't clean it.
-  const bytes = stripMediaMetadata(file.bytes);
-  const { cipher, key, nonce } = encryptFile(bytes);
+  const max = await nodeUploadLimit(client as unknown as UploadClient);
+  const bytes = stripMediaMetadata(await readLocalFile(file.uri, file.sizeHint, max));
+  const { cipher, key, nonce } = await encryptFileInSteps(bytes);
 
   // Multipart body is built in JS (multipart.ts): Expo SDK 58's global fetch
   // rejects RN `{ uri, type, name }` FormData parts, and there is no on-disk
@@ -113,13 +112,11 @@ export async function encryptAndUploadFile(file: PickedFile): Promise<MediaDescr
   // blob (the real name lives in the descriptor).
   const json = await uploadMedia(
     client as unknown as UploadClient,
-    { bytes: cipher, mimeType: 'application/octet-stream', fileName: 'blob.bin', fields: { encrypted: '1' },
-      // ciphertext = plaintext + 16-byte tag, so allow the tag on top of the plaintext cap
-      maxBytes: MAX_ENCRYPTED_MEDIA_BYTES + 16 },
+    { bytes: cipher, mimeType: 'application/octet-stream', fileName: 'blob.bin', fields: { encrypted: '1' } },
   );
   if (!json?.cid) throw new Error('Upload returned no cid');
 
-  return {
+  const descriptor: MediaDescriptor = {
     cid: String(json.cid),
     size: bytes.length, // plaintext size (UI hint)
     mime: file.mime,
@@ -127,6 +124,29 @@ export async function encryptAndUploadFile(file: PickedFile): Promise<MediaDescr
     key,
     nonce,
   };
+  if (isVideo(file.mime)) {
+    // Best effort: without it, receivers see the name only.
+    try {
+      const preview = await videoPreview(file.uri);
+      if (preview) {
+        const sealed = encryptThumbnail(preview, key);
+        const up = await uploadMedia(client as unknown as UploadClient,
+          { bytes: sealed.cipher, mimeType: 'application/octet-stream', fileName: 'blob.bin', fields: { encrypted: '1' } });
+        if (up?.cid) {
+          descriptor.tcid = String(up.cid);
+          descriptor.tnonce = sealed.nonce;
+        }
+      }
+    } catch (e) {
+      e2elog('video preview not sent', { err: (e as Error)?.message });
+    }
+  }
+  return descriptor;
+}
+
+/** The preview of `m` as an attachment of its own for `loadDecryptedMedia`, if it has one. */
+export function previewOf(m: MediaDescriptor): MediaDescriptor | null {
+  return m.tcid && m.tnonce ? { cid: m.tcid, size: 0, mime: 'image/jpeg', key: m.key, nonce: m.tnonce } : null;
 }
 
 /** A resolved encrypted attachment, ready for `<Image>` / a file chip. */
@@ -146,6 +166,8 @@ export interface DecryptedMedia {
 // disk cache (mediaDiskCache.ts) is unbounded but TTL-expiring.
 const mediaCache = new Map<string, DecryptedMedia>();
 const MAX_MEDIA_CACHE = 64;
+/** Raised by `clearMediaCache`, so that running loads don't write after it. */
+let generation = 0;
 const inflight = new Map<string, Promise<DecryptedMedia | null>>();
 
 function bytesToHex(b: Uint8Array): string {
@@ -269,6 +291,7 @@ export async function loadDecryptedMedia(
   const pending = inflight.get(tag);
   if (pending) return pending;
 
+  const mine = generation;
   const job = (async (): Promise<DecryptedMedia | null> => {
     try {
       const diskUri = getCachedMediaUri(tag);
@@ -276,10 +299,13 @@ export async function loadDecryptedMedia(
         ? { uri: diskUri, mime: m.mime, name: m.name }
         : await (async () => {
             const buf = await fetchCipherWithRetry(`${mediaBaseUrl}${m.cid}`);
-            const plain = decryptMedia(buf, m.key, m.nonce);
+            const plain = await decryptMediaInSteps(buf, m.key, m.nonce);
+            // Logged out or switched wallet meanwhile: leave nothing of the old one behind.
+            if (generation !== mine) throw new Error('account changed');
             const fileUri = putCachedMedia(tag, plain);
             return { uri: fileUri, mime: m.mime, name: m.name };
           })();
+      if (generation !== mine) return null;
       if (mediaCache.size >= MAX_MEDIA_CACHE) {
         const first = mediaCache.keys().next().value;
         if (first) mediaCache.delete(first);
@@ -290,7 +316,7 @@ export async function loadDecryptedMedia(
       e2elog('media decrypt failed', { cid: m.cid, err: (e as Error)?.message });
       return null;
     } finally {
-      inflight.delete(tag);
+      if (generation === mine) inflight.delete(tag);
     }
   })();
   inflight.set(tag, job);
@@ -300,6 +326,7 @@ export async function loadDecryptedMedia(
 /** Drop cached decrypted media, in-memory AND on disk (logout / wallet switch —
  *  a different identity shouldn't inherit another wallet's decrypted plaintext). */
 export function clearMediaCache(): void {
+  generation++;
   mediaCache.clear();
   inflight.clear();
   clearDiskCache();

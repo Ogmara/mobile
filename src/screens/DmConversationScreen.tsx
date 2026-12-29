@@ -39,14 +39,14 @@ import {
   type DmDisplay,
 } from '../lib/dmCrypto';
 import { chatErrorKey } from '../lib/chatErrors';
-import { encryptAndUploadFile, base64ToBytes, MAX_ENCRYPTED_MEDIA_BYTES } from '../lib/mediaCrypto';
+import { encryptAndUploadFile } from '../lib/mediaCrypto';
 import MessageBubble, { CHAT_REACTIONS, type ReplyContext } from '../components/MessageBubble';
 import InfoModal from '../components/InfoModal';
 import type { Envelope, MediaDescriptor } from '@ogmara/sdk';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import type { DmStackParamList } from '../navigation/types';
-import { isMetadataError } from '../lib/uploadError';
+import { uploadErrorText } from '../lib/uploadError';
 
 type Props = NativeStackScreenProps<DmStackParamList, 'DmConversation'>;
 
@@ -569,7 +569,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
 
   const handlePickMedia = useCallback(async () => {
     if (!client || !signer || uploading) return;
-    // DMs are always encrypted → read bytes (base64) and encrypt BEFORE upload (P5).
+    // DMs are always encrypted → encrypt BEFORE upload (P5).
     if (!e2eAvailable()) {
       showInfo(t('chat_send'), t('e2e_builtin_only'));
       return;
@@ -578,20 +578,14 @@ export default function DmConversationScreen({ route, navigation }: Props) {
       mediaTypes: ['images', 'videos'],
       allowsMultipleSelection: false,
       quality: 0.8,
-      base64: true,
     });
     if (result.canceled || !result.assets?.[0]) return;
     const asset = result.assets[0];
-    if (asset.fileSize && asset.fileSize > MAX_ENCRYPTED_MEDIA_BYTES) {
-      showInfo(t('error_generic'), 'File too large (max 50MB)');
-      return;
-    }
     setUploading(true);
     try {
-      if (!asset.base64) throw new Error('could not read file bytes for encryption');
-      const bytes = base64ToBytes(asset.base64);
       const descriptor = await encryptAndUploadFile({
-        bytes,
+        uri: asset.uri,
+        sizeHint: asset.fileSize,
         mime: asset.mimeType ?? 'application/octet-stream',
         name: asset.fileName ?? `file-${Date.now()}`,
       });
@@ -599,11 +593,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `DM media upload failed: ${msg}`);
-      const friendly = isMetadataError(e) ? t('media_metadata_failed')
-        : msg === 'FILE_TOO_LARGE' ? 'File too large (max 50MB)'
-        : msg.includes('404') ? t('news_upload_unavailable')
-          : msg.slice(0, 150);
-      showInfo(t('error_generic'), friendly);
+      showInfo(t('error_generic'), uploadErrorText(e, t));
     } finally {
       setUploading(false);
     }

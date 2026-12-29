@@ -65,7 +65,7 @@ import {
 } from '../lib/channelCrypto';
 import { chatErrorKey } from '../lib/chatErrors';
 import { statusMessageKey, isKeyElsewhere } from '../lib/channelKeyCore';
-import { encryptAndUploadFile, base64ToBytes, MAX_ENCRYPTED_MEDIA_BYTES } from '../lib/mediaCrypto';
+import { encryptAndUploadFile } from '../lib/mediaCrypto';
 import {
   resolveIsEncrypted, resolveCoverType, shouldAutoJoinEncryptedChannel, isChanMetaResolvedFor, isChannelRecordUsable, type ChanMetaKey,
 } from '../lib/channelEncryption';
@@ -83,11 +83,12 @@ import { loadJoinedChannels } from '../lib/joinedChannels';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { ChatStackParamList } from '../navigation/types';
 import type { PayloadButtonRow } from '../lib/payloadDecoder';
-import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
+import type { UploadClient } from '../lib/mediaUpload';
+import { uploadWithPreview } from '../lib/videoPreview';
 import { showAlert } from '../components/AlertHost';
 import NoAccountNotice from '../components/NoAccountNotice';
 import { navigateAnywhere } from '../lib/crossTabNav';
-import { isMetadataError } from '../lib/uploadError';
+import { uploadErrorText } from '../lib/uploadError';
 
 type Props = NativeStackScreenProps<ChatStackParamList, 'ChannelMessages'>;
 
@@ -188,7 +189,7 @@ type ExtendedEnvelope = Omit<Envelope, 'payload'> & {
   _optimistic?: boolean;
   /** Cached decoded content to avoid re-decoding msgpack on every render */
   _decodedContent?: string;
-  _decodedAttachments?: Array<{ cid: string; mime_type: string; filename?: string }>;
+  _decodedAttachments?: Array<{ cid: string; mime_type: string; filename?: string; thumbnail_cid?: string }>;
   /** P5: optimistic encrypted-media descriptors for a locally-sent message. */
   _decodedEncryptedMedia?: MediaDescriptor[];
   /** Interactive buttons (protocol §3.3), cached alongside the fields above. */
@@ -1457,7 +1458,7 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
   // pending lists and silently did nothing — it only worked once text had been
   // typed, because typing re-created the callback.
   // Media attachments for current message (must include size_bytes for SDK Attachment type)
-  const [pendingAttachments, setPendingAttachments] = useState<Array<{ cid: string; mime_type: string; size_bytes: number; filename: string }>>([]);
+  const [pendingAttachments, setPendingAttachments] = useState<Array<{ cid: string; mime_type: string; size_bytes: number; filename: string; thumbnail_cid?: string }>>([]);
   // P5: encrypted-channel attachments — descriptors hold per-file keys, sent via `media`.
   const [pendingEncryptedMedia, setPendingEncryptedMedia] = useState<MediaDescriptor[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -1739,20 +1740,13 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
     // Belt-and-suspenders alongside isEncrypted's fail-closed guard: don't even
     // open the picker until we know this channel's real encryption state.
     if (!client || !signer || uploading || !chanMetaResolved) return;
-    // Encrypted channels read the bytes (base64) so we can encrypt BEFORE upload (P5).
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images', 'videos'],
       allowsMultipleSelection: false,
       quality: 0.8,
-      base64: isEncrypted,
     });
     if (result.canceled || !result.assets?.[0]) return;
     const asset = result.assets[0];
-    const cap = isEncrypted ? MAX_ENCRYPTED_MEDIA_BYTES : 50 * 1024 * 1024;
-    if (asset.fileSize && asset.fileSize > cap) {
-      showInfo(t('error_generic'), 'File too large (max 50MB)');
-      return;
-    }
     setUploading(true);
     try {
       const filename = asset.fileName ?? `file-${Date.now()}`;
@@ -1760,16 +1754,16 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
 
       if (isEncrypted) {
         // Encrypt-before-upload: read bytes → encryptFile → upload opaque cipher.
-        if (!asset.base64) throw new Error('could not read file bytes for encryption');
-        const bytes = base64ToBytes(asset.base64);
-        const descriptor = await encryptAndUploadFile({ bytes, mime: mimeType, name: filename });
+        const descriptor = await encryptAndUploadFile({
+          uri: asset.uri, sizeHint: asset.fileSize, mime: mimeType, name: filename,
+        });
         setPendingEncryptedMedia((prev) => [...prev, descriptor]);
         return;
       }
 
       // Plaintext path (non-encrypted channels); multipart body built in JS
       // (lib/multipart.ts) because SDK 58's fetch rejects RN FormData uri parts.
-      const uploadResp = await uploadMedia(
+      const uploadResp = await uploadWithPreview(
         client as unknown as UploadClient,
         { uri: asset.uri, mimeType, fileName: filename, sizeHint: asset.fileSize },
       );
@@ -1777,16 +1771,13 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
         cid: uploadResp.cid,
         mime_type: mimeType,
         size_bytes: uploadResp.size || asset.fileSize || 0,
+        thumbnail_cid: uploadResp.thumbnail_cid,
         filename,
       }]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `Media upload failed: ${msg}`);
-      const friendly = isMetadataError(e) ? t('media_metadata_failed')
-        : msg === 'FILE_TOO_LARGE' ? 'File too large (max 50MB)'
-        : msg.includes('404') ? t('news_upload_unavailable')
-          : msg.slice(0, 150);
-      showInfo(t('error_generic'), friendly);
+      showInfo(t('error_generic'), uploadErrorText(e, t));
     } finally {
       setUploading(false);
     }

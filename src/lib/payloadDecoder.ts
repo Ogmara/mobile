@@ -14,7 +14,7 @@ export interface DecodedNewsPost {
   title: string;
   content: string;
   tags?: string[];
-  attachments?: { cid: string; mime_type: string; filename?: string }[];
+  attachments?: { cid: string; mime_type: string; filename?: string; thumbnail_cid?: string }[];
 }
 
 /** One interactive button attached to a message (protocol §3.3). */

@@ -27,9 +27,10 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { NewsStackParamList } from '../navigation/types';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
-import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
+import type { UploadClient } from '../lib/mediaUpload';
+import { uploadWithPreview } from '../lib/videoPreview';
 import { openAccountSetupOr } from '../lib/firstRun';
-import { isMetadataError } from '../lib/uploadError';
+import { uploadErrorText } from '../lib/uploadError';
 
 type Props = NativeStackScreenProps<NewsStackParamList, 'ComposePost'>;
 
@@ -84,26 +85,22 @@ export default function ComposePostScreen({ route, navigation }: Props) {
   const sanitizeFilename = (name: string): string =>
     name.replace(/[/\\:*?"<>|\x00-\x1f]/g, '_').slice(0, 100);
 
-  const uploadAttachments = async (): Promise<Attachment[]> => {
+  /** Null when a file was refused: the post stays open, so it is not published without it. */
+  const uploadAttachments = async (): Promise<Attachment[] | null> => {
     if (!client || attachments.length === 0) return [];
     setUploading(true);
 
     try {
       const uploaded: Attachment[] = [];
-      const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
       for (const att of attachments) {
         if (att.uploaded) {
           uploaded.push(att.uploaded);
           continue;
         }
-        if (att.fileSize > MAX_FILE_SIZE) {
-          showAlert(t('error_generic'), `${att.fileName}: file too large (max 50MB)`);
-          continue;
-        }
         try {
           const safeName = sanitizeFilename(att.fileName);
           // Body is built in JS (lib/multipart.ts): SDK 58's fetch rejects RN FormData uri parts.
-          const result = await uploadMedia(
+          const result = await uploadWithPreview(
             client as unknown as UploadClient,
             { uri: att.uri, mimeType: att.mimeType, fileName: safeName, sizeHint: att.fileSize },
             !!signer,
@@ -119,11 +116,12 @@ export default function ComposePostScreen({ route, navigation }: Props) {
           uploaded.push(attachment);
         } catch (e) {
           const msg = e instanceof Error ? e.message : 'Upload failed';
-          if (msg.includes('404') || msg.includes('Network request failed')) {
+          if (msg.startsWith('Upload failed (404)') || msg.includes('Network request failed')) {
             showAlert(t('news_upload_unavailable'), t('news_upload_fallback'));
             return uploaded;
           }
-          showAlert(t('error_generic'), `${att.fileName}: ${isMetadataError(e) ? t('media_metadata_failed') : msg === 'FILE_TOO_LARGE' ? 'file too large (max 50MB)' : msg}`);
+          showAlert(t('error_generic'), `${att.fileName}: ${uploadErrorText(e, t)}`);
+          return null;
         }
       }
       return uploaded;
@@ -165,6 +163,7 @@ export default function ComposePostScreen({ route, navigation }: Props) {
       } else {
         // Create new post
         const uploadedAttachments = await uploadAttachments();
+        if (!uploadedAttachments) return;
         await client.postNews(title.trim(), content.trim(), {
           tags: tagList,
           attachments: uploadedAttachments.length > 0 ? uploadedAttachments : undefined,

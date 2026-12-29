@@ -26,6 +26,9 @@ import FeedScopeStrip, { type ScopePill } from '../components/FeedScopeStrip';
 import VerifiedBadge from '../components/VerifiedBadge';
 import TipDialog from '../components/TipDialog';
 import { ImageViewerModal } from '../components/ImageViewerModal';
+import VideoTile from '../components/VideoTile';
+import { VideoPlayerModal, type PlayableVideo } from '../components/VideoPlayerModal';
+import { isVideo } from '../lib/videoPreview';
 import { useTranslation } from 'react-i18next';
 import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
@@ -720,6 +723,7 @@ function NewsCard({
   const [bookmarked, setBookmarked] = useState(false);
   const [reposted, setReposted] = useState(false);
   const [viewerImage, setViewerImage] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<PlayableVideo | null>(null);
 
   // A NewsRepost payload only carries {original_id, original_author, comment}
   // — no title/content — so decoding it as a NewsPost is meaningless. The
@@ -857,7 +861,7 @@ function NewsCard({
           <Text style={[styles.content, { color: colors.textPrimary }]} numberOfLines={4}>
             {body}
           </Text>
-          {/* Inline image attachments */}
+          {/* Inline image and video attachments */}
           {decoded?.attachments && decoded.attachments.length > 0 && client && (
             <View style={styles.attachRow}>
               {decoded.attachments.filter((a) => a.mime_type.startsWith('image/')).slice(0, 4).map((att, idx) => (
@@ -872,6 +876,18 @@ function NewsCard({
                   <PostImage uri={client.getMediaUrl(att.cid)} />
                 </TouchableOpacity>
               ))}
+              {decoded.attachments.filter((a) => isVideo(a.mime_type)).slice(0, 2).map((att) => {
+                const name = att.filename || `${att.cid.slice(0, 12)}.mp4`;
+                return (
+                  <VideoTile
+                    key={`v-${att.cid}`}
+                    wide
+                    preview={att.thumbnail_cid ? client.getMediaUrl(att.thumbnail_cid) : null}
+                    name={name}
+                    onPress={() => setPlaying({ uri: client.getMediaUrl(att.cid), name, mime: att.mime_type })}
+                  />
+                );
+              })}
             </View>
           )}
           {/* Hashtag chips — tap to open the feed filtered to that topic. */}
@@ -905,6 +921,7 @@ function NewsCard({
       </View>
 
       <ImageViewerModal uri={viewerImage} onClose={() => setViewerImage(null)} />
+      <VideoPlayerModal video={playing} onClose={() => setPlaying(null)} />
 
       {/* Actions row — left aligned */}
       <View style={styles.actionsRow}>

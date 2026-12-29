@@ -7,6 +7,7 @@
 import { File } from 'expo-file-system';
 import { stripMediaMetadata } from '@ogmara/sdk';
 import { buildMultipart } from './multipart';
+import { FileTooLargeError, uploadLimit } from './uploadLimit';
 
 /** Minimal client surface needed to sign the upload request. */
 export interface UploadClient {
@@ -22,7 +23,7 @@ export interface UploadSource {
   bytes?: Uint8Array;
   mimeType: string;
   fileName: string;
-  /** Refuse anything larger (default 50 MB). Checked before the read when a size is known, and again on the bytes. */
+  /** Refuse anything larger, besides the node's own limit. Checked before the read when a size is known, and again on the bytes. */
   maxBytes?: number;
   /** The picker's reported size, used when the file system cannot report one (it returns 0 then). */
   sizeHint?: number;
@@ -30,8 +31,51 @@ export interface UploadSource {
   fields?: Record<string, string>;
 }
 
-/** Default client-side upload cap (matches the node's `max_upload_size_mb` default). */
-export const DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+/** Last known limit of each node, for when its `/health` does not answer. */
+const lastLimit = new Map<string, number>();
+
+/**
+ * Largest file the node takes, as its owner set it. Asked for each upload: the
+ * owner can change it, and the user can change the node.
+ *
+ * @throws Error `NODE_UNREACHABLE` when the node does not answer and never did.
+ */
+export async function nodeUploadLimit(client: UploadClient): Promise<number> {
+  const url = client.nodeUrl || '';
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 5000);
+  try {
+    const resp = await fetch(`${url}/api/v1/health`, { signal: stop.signal });
+    if (!resp.ok) throw new Error(`health ${resp.status}`);
+    const max = uploadLimit(await resp.json());
+    lastLimit.set(url, max);
+    return max;
+  } catch {
+    // Not the limit of old nodes: the user would read a wrong number.
+    const known = lastLimit.get(url);
+    if (known === undefined) throw new Error('NODE_UNREACHABLE');
+    return known;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Read a picked file into memory.
+ *
+ * `sizeHint` is what the picker reports. For photos that is the size of the original,
+ * while `uri` is a smaller copy, so it only counts when the file system knows nothing.
+ *
+ * @throws FileTooLargeError before reading, if the size is known.
+ */
+export async function readLocalFile(uri: string, sizeHint: number | undefined, max: number): Promise<Uint8Array> {
+  const file = new File(uri);
+  // The file system reports 0 (never null) when it cannot tell the size.
+  if ((file.size || sizeHint || 0) > max) throw new FileTooLargeError(max);
+  const bytes = await file.bytes();
+  if (bytes.length > max) throw new FileTooLargeError(max);
+  return bytes;
+}
 
 /** The node's upload response. Callers still validate `cid` (a node may omit it). */
 export interface UploadResult {
@@ -50,6 +94,7 @@ export interface UploadResult {
  * before encryption (`encryptAndUploadFile`).
  *
  * @throws MediaMetadataError when a photo or video can't be cleaned; nothing is sent.
+ * @throws FileTooLargeError when the file is over the node's limit or `maxBytes`, or the node says so.
  * @throws Error `Upload failed (<status>): <text>` on a non-2xx response.
  */
 export async function uploadMedia(
@@ -57,20 +102,14 @@ export async function uploadMedia(
   src: UploadSource,
   signed: boolean = true,
 ): Promise<UploadResult> {
-  const max = src.maxBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
-  let bytes: Uint8Array | null = src.bytes ?? null;
-  if (!bytes && src.uri) {
-    const file = new File(src.uri);
-    // The file system reports 0 (never null) when it cannot tell the size, so
-    // take the larger of its value and the picker's hint. If both are unknown
-    // the file is read and the length check below still rejects it; that case
-    // costs memory but cannot upload an oversize file.
-    const known = Math.max(file.size ?? 0, src.sizeHint ?? 0);
-    if (known > max) throw new Error('FILE_TOO_LARGE');
-    bytes = await file.bytes();
+  let bytes: Uint8Array;
+  if (src.bytes) {
+    bytes = src.bytes; // the caller checked the size before encrypting
+  } else {
+    if (!src.uri) throw new Error('nothing to upload');
+    const max = Math.min(await nodeUploadLimit(client), src.maxBytes ?? Infinity);
+    bytes = await readLocalFile(src.uri, src.sizeHint, max);
   }
-  if (!bytes) throw new Error('nothing to upload');
-  if (bytes.length > max) throw new Error('FILE_TOO_LARGE');
   if (!src.fields?.encrypted) bytes = stripMediaMetadata(bytes);
   const { body, contentType } = buildMultipart([
     { name: 'file', filename: src.fileName, type: src.mimeType, bytes },
@@ -83,6 +122,8 @@ export async function uploadMedia(
     // Expo's fetch takes a Uint8Array body; the DOM lib's BodyInit type omits it.
     body: body as unknown as BodyInit,
   });
+  // Usually the web server in front of the node, with a smaller limit than the node's.
+  if (resp.status === 413) throw new FileTooLargeError();
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
     throw new Error(`Upload failed (${resp.status}): ${text.slice(0, 150)}`);

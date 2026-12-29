@@ -9,7 +9,7 @@
  * Per spec 06-frontend.md section 6.1.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -24,9 +24,12 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useTheme, spacing, fontSize, radius } from '../theme';
 import type { Envelope, MediaDescriptor } from '@ogmara/sdk';
-import { loadDecryptedMedia } from '../lib/mediaCrypto';
+import { loadDecryptedMedia, previewOf } from '../lib/mediaCrypto';
 import { shareFileFromUri } from '../lib/fileShare';
 import { ImageViewerModal } from './ImageViewerModal';
+import VideoTile from './VideoTile';
+import { VideoPlayerModal, type PlayableVideo } from './VideoPlayerModal';
+import { isVideo } from '../lib/videoPreview';
 import ConfirmModal from './ConfirmModal';
 import FormattedText from './FormattedText';
 import VerifiedBadge from './VerifiedBadge';
@@ -134,26 +137,43 @@ interface Props {
 /**
  * Renders one P5 encrypted attachment: fetches the ciphertext, decrypts it (off the
  * render path), and shows the plaintext via a `data:` URI. Placeholder while decrypting,
- * "🔒 encrypted attachment" fallback on failure.
+ * "🔒 encrypted attachment" fallback on failure. Only images and the
+ * small previews of videos load by themselves: videos and other files take long to
+ * decrypt, so they load when they are tapped.
  */
 function EncryptedAttachment({
   descriptor,
   mediaBaseUrl,
   onOpenImage,
+  onPlayVideo,
 }: {
   descriptor: MediaDescriptor;
   mediaBaseUrl: string;
   onOpenImage: (uri: string) => void;
+  onPlayVideo: (video: PlayableVideo) => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('loading');
   const [uri, setUri] = useState<string | null>(null);
+
+  const isImage = descriptor.mime.startsWith('image/');
+  const video = isVideo(descriptor.mime);
+
+  // Counts files shown here, so that a slow load can tell when its file is gone
+  // (chat left, account changed, row reused for another message).
+  const shown = useRef(0);
+  useEffect(() => () => { shown.current++; }, [descriptor, mediaBaseUrl]);
 
   useEffect(() => {
     let cancelled = false;
-    setState('loading');
     setUri(null);
+    const preview = video ? previewOf(descriptor) : null;
+    if (preview) {
+      void loadDecryptedMedia(preview, mediaBaseUrl).then((res) => { if (!cancelled && res) setUri(res.uri); });
+    }
+    if (!isImage) { setState('idle'); return () => { cancelled = true; }; }
+    setState('loading');
     loadDecryptedMedia(descriptor, mediaBaseUrl)
       .then((res) => {
         if (cancelled) return;
@@ -162,11 +182,9 @@ function EncryptedAttachment({
       })
       .catch(() => { if (!cancelled) setState('error'); });
     return () => { cancelled = true; };
-  }, [descriptor, mediaBaseUrl]);
+  }, [descriptor, mediaBaseUrl, isImage, video]);
 
-  const isImage = descriptor.mime.startsWith('image/');
-
-  if (state === 'loading') {
+  if (state === 'loading' && !video) {
     return (
       <View style={[styles.encPlaceholder, { backgroundColor: colors.bgTertiary }]}>
         <ActivityIndicator color={colors.textSecondary} />
@@ -176,7 +194,7 @@ function EncryptedAttachment({
       </View>
     );
   }
-  if (state === 'error' || !uri) {
+  if (isImage && (state === 'error' || !uri)) {
     return (
       <View style={[styles.fileChip, { backgroundColor: colors.bgTertiary }]}>
         <Text style={{ color: colors.textSecondary, fontSize: fontSize.xs }}>
@@ -185,7 +203,7 @@ function EncryptedAttachment({
       </View>
     );
   }
-  if (isImage) {
+  if (isImage && uri) {
     return (
       <TouchableOpacity onPress={() => onOpenImage(uri)} activeOpacity={0.8}>
         <Image source={{ uri }} style={styles.inlineImage} resizeMode="cover" />
@@ -193,13 +211,37 @@ function EncryptedAttachment({
     );
   }
   const fileName = descriptor.name || `${descriptor.cid.slice(0, 12)}.bin`;
+  const openFile = async () => {
+    const mine = shown.current;
+    setState('loading');
+    const res = await loadDecryptedMedia(descriptor, mediaBaseUrl).catch(() => null);
+    if (shown.current !== mine) return;
+    setState(res ? 'idle' : 'error');
+    if (!res) return;
+    if (video) onPlayVideo({ uri: res.uri, name: fileName, mime: descriptor.mime });
+    else await shareFileFromUri(res.uri, fileName, descriptor.mime);
+  };
+  if (video) {
+    return (
+      <VideoTile
+        preview={uri}
+        name={fileName}
+        loading={state === 'loading'}
+        failed={state === 'error'}
+        onPress={() => { void openFile(); }}
+      />
+    );
+  }
   return (
     <TouchableOpacity
       style={[styles.fileChip, { backgroundColor: colors.bgTertiary }]}
-      onPress={() => { void shareFileFromUri(uri, fileName); }}
+      onPress={() => { void openFile(); }}
     >
       <Text style={{ color: colors.textPrimary, fontSize: fontSize.xs }}>
         🔒 {fileName}
+      </Text>
+      <Text style={{ color: colors.textSecondary, fontSize: fontSize.xs }}>
+        {state === 'error' ? t('error_network') : t('media_tap_to_share')}
       </Text>
     </TouchableOpacity>
   );
@@ -236,6 +278,7 @@ export default function MessageBubble({
     isOwn ? undefined : message.author,
   );
   const [viewerImage, setViewerImage] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<PlayableVideo | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [reactPickerOpen, setReactPickerOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -370,6 +413,16 @@ export default function MessageBubble({
                 );
               }
               const fileName = att.filename || `${att.cid.slice(0, 12)}.bin`;
+              if (isVideo(att.mime_type)) {
+                return (
+                  <VideoTile
+                    key={idx}
+                    preview={att.thumbnail_cid ? `${mediaBaseUrl}${att.thumbnail_cid}` : null}
+                    name={fileName}
+                    onPress={() => setPlaying({ uri: url, name: fileName, mime: att.mime_type })}
+                  />
+                );
+              }
               return (
                 <TouchableOpacity
                   key={idx}
@@ -393,6 +446,7 @@ export default function MessageBubble({
                 descriptor={m}
                 mediaBaseUrl={mediaBaseUrl}
                 onOpenImage={setViewerImage}
+                onPlayVideo={setPlaying}
               />
             ))}
           </View>
@@ -512,6 +566,7 @@ export default function MessageBubble({
 
       {/* Full-screen image viewer — pinch/double-tap zoom + save to device */}
       <ImageViewerModal uri={viewerImage} onClose={() => setViewerImage(null)} />
+      <VideoPlayerModal video={playing} onClose={() => setPlaying(null)} />
 
       <ConfirmModal
         visible={deleteConfirmOpen}

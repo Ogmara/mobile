@@ -33,6 +33,9 @@ import VerifiedBadge from '../components/VerifiedBadge';
 import UserName, { UserVerifiedBadge } from '../components/UserName';
 import TipDialog from '../components/TipDialog';
 import { ImageViewerModal } from '../components/ImageViewerModal';
+import VideoTile from '../components/VideoTile';
+import { VideoPlayerModal, type PlayableVideo } from '../components/VideoPlayerModal';
+import { isVideo } from '../lib/videoPreview';
 import { useTranslation } from 'react-i18next';
 import { useTheme, spacing, fontSize, radius } from '../theme';
 import { useConnection } from '../context/ConnectionContext';
@@ -130,6 +133,7 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
   const [replySending, setReplySending] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [viewerImage, setViewerImage] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<PlayableVideo | null>(null);
   const [showTip, setShowTip] = useState(false);
   const { displayName: authorName, verified: authorVerified } = useUserDisplay(rawPost?.author);
 
@@ -401,7 +405,7 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
                 <FormattedText content={decoded!.content} />
               </View>
 
-              {/* Inline image attachments */}
+              {/* Inline image and video attachments */}
               {decoded!.attachments && decoded!.attachments.length > 0 && client && (
                 <View style={styles.attachRow}>
                   {decoded!.attachments.filter((a) => a.mime_type.startsWith('image/')).map((att, idx) => (
@@ -413,6 +417,18 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
                       <PostImage uri={client.getMediaUrl(att.cid)} />
                     </TouchableOpacity>
                   ))}
+                  {decoded!.attachments.filter((a) => isVideo(a.mime_type)).map((att) => {
+                    const name = att.filename || `${att.cid.slice(0, 12)}.mp4`;
+                    return (
+                      <VideoTile
+                        key={`v-${att.cid}`}
+                        wide
+                        preview={att.thumbnail_cid ? client.getMediaUrl(att.thumbnail_cid) : null}
+                        name={name}
+                        onPress={() => setPlaying({ uri: client.getMediaUrl(att.cid), name, mime: att.mime_type })}
+                      />
+                    );
+                  })}
                 </View>
               )}
             </>
@@ -560,6 +576,7 @@ export default function NewsDetailScreen({ route, navigation }: Props) {
         )}
       </ScrollView>
       <ImageViewerModal uri={viewerImage} onClose={() => setViewerImage(null)} />
+      <VideoPlayerModal video={playing} onClose={() => setPlaying(null)} />
       <TipDialog
         visible={showTip}
         recipientAddress={post.author}

@@ -5,6 +5,33 @@ All notable changes to the Ogmara Mobile App will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.67.0] - 2026-12-29
+
+### Added
+
+- **Videos play inside the app**, in channels, direct messages and news. They have a play button and, if the sender's app
+  made one, a preview picture. The player has a button to save or share the video.
+- The app makes that preview when you send a video. In encrypted chats it is encrypted like the video. Videos sent
+  before have none.
+- News posts show their videos. They were missing in the app.
+
+### Fixed
+
+- **Videos can be sent in private channels and direct messages.** They always failed with "could not read file bytes for
+  encryption"; only photos worked.
+- **The node owner's upload limit counts.** The app reads it from the node (l2-node 0.166.0) and names it when a file is
+  too large. Older nodes take 10 MB, though the app said 50 MB. The app itself handles files up to 64 MB.
+- The app keeps reacting while a file is encrypted or decrypted.
+- Encrypted videos and other files are loaded when you tap them, not when they appear in the chat.
+  Other apps now get them with their name and type.
+- Files that were shared with another app are deleted with the other decrypted files when you log out.
+- A news post is not published when one of its files is refused. It used to go out without the file.
+
+### Changed
+
+- PNG pictures and screenshots stay PNG in encrypted chats. They were turned into JPEG and could lose quality, but are
+  larger now.
+
 ## [0.66.0] - 2026-12-29
 
 ### Security

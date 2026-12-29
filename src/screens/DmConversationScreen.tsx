@@ -46,6 +46,7 @@ import type { Envelope, MediaDescriptor } from '@ogmara/sdk';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import type { DmStackParamList } from '../navigation/types';
+import { isMetadataError } from '../lib/uploadError';
 
 type Props = NativeStackScreenProps<DmStackParamList, 'DmConversation'>;
 
@@ -598,7 +599,8 @@ export default function DmConversationScreen({ route, navigation }: Props) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `DM media upload failed: ${msg}`);
-      const friendly = msg === 'FILE_TOO_LARGE' ? 'File too large (max 50MB)'
+      const friendly = isMetadataError(e) ? t('media_metadata_failed')
+        : msg === 'FILE_TOO_LARGE' ? 'File too large (max 50MB)'
         : msg.includes('404') ? t('news_upload_unavailable')
           : msg.slice(0, 150);
       showInfo(t('error_generic'), friendly);

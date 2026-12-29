@@ -37,6 +37,7 @@ import { showAlert } from '../components/AlertHost';
 import { debugLog } from '../lib/debug';
 import Button from '../components/Button';
 import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
+import { isMetadataError } from '../lib/uploadError';
 import NoAccountNotice from '../components/NoAccountNotice';
 import { openAccountSetupOr } from '../lib/firstRun';
 
@@ -181,7 +182,8 @@ export default function EditProfileScreen() {
     } catch (e) {
       debugLog('warn', `Profile save failed: ${e instanceof Error ? e.message : ''}`);
       const msg = e instanceof Error ? e.message : '';
-      showAlert(t('error_generic'), msg === 'FILE_TOO_LARGE' ? t('profile_avatar_too_large') : msg.slice(0, 200));
+      showAlert(t('error_generic'), isMetadataError(e) ? t('media_metadata_failed')
+        : msg === 'FILE_TOO_LARGE' ? t('profile_avatar_too_large') : msg.slice(0, 200));
     } finally {
       setSaving(false);
     }

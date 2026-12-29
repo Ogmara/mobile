@@ -5,6 +5,7 @@
  * global fetch rejects React Native `{ uri, type, name }` FormData parts.
  */
 import { File } from 'expo-file-system';
+import { stripMediaMetadata } from '@ogmara/sdk';
 import { buildMultipart } from './multipart';
 
 /** Minimal client surface needed to sign the upload request. */
@@ -44,6 +45,11 @@ export interface UploadResult {
 /**
  * Upload one file and return the node's JSON response.
  *
+ * Photos and videos lose their private data (place, time, device) first, so the
+ * returned `size` can be smaller than the picked file. Encrypted blobs were cleaned
+ * before encryption (`encryptAndUploadFile`).
+ *
+ * @throws MediaMetadataError when a photo or video can't be cleaned; nothing is sent.
  * @throws Error `Upload failed (<status>): <text>` on a non-2xx response.
  */
 export async function uploadMedia(
@@ -65,6 +71,7 @@ export async function uploadMedia(
   }
   if (!bytes) throw new Error('nothing to upload');
   if (bytes.length > max) throw new Error('FILE_TOO_LARGE');
+  if (!src.fields?.encrypted) bytes = stripMediaMetadata(bytes);
   const { body, contentType } = buildMultipart([
     { name: 'file', filename: src.fileName, type: src.mimeType, bytes },
     ...Object.entries(src.fields ?? {}).map(([name, value]) => ({ name, value })),

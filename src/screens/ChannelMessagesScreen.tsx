@@ -87,6 +87,7 @@ import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
 import { showAlert } from '../components/AlertHost';
 import NoAccountNotice from '../components/NoAccountNotice';
 import { navigateAnywhere } from '../lib/crossTabNav';
+import { isMetadataError } from '../lib/uploadError';
 
 type Props = NativeStackScreenProps<ChatStackParamList, 'ChannelMessages'>;
 
@@ -1775,13 +1776,14 @@ export default function ChannelMessagesScreen({ route, navigation }: Props) {
       setPendingAttachments((prev) => [...prev, {
         cid: uploadResp.cid,
         mime_type: mimeType,
-        size_bytes: asset.fileSize || 0,
+        size_bytes: uploadResp.size || asset.fileSize || 0,
         filename,
       }]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `Media upload failed: ${msg}`);
-      const friendly = msg === 'FILE_TOO_LARGE' ? 'File too large (max 50MB)'
+      const friendly = isMetadataError(e) ? t('media_metadata_failed')
+        : msg === 'FILE_TOO_LARGE' ? 'File too large (max 50MB)'
         : msg.includes('404') ? t('news_upload_unavailable')
           : msg.slice(0, 150);
       showInfo(t('error_generic'), friendly);

@@ -21,7 +21,7 @@
  *   the case where disk write/read has some latency).
  */
 
-import { encryptFile, decryptMedia, type MediaDescriptor } from '@ogmara/sdk';
+import { encryptFile, decryptMedia, stripMediaMetadata, type MediaDescriptor } from '@ogmara/sdk';
 import { getCryptoClient } from './cryptoEnv';
 import { uploadMedia, type UploadClient } from './mediaUpload';
 import { e2elog } from './e2eDebug';
@@ -102,7 +102,10 @@ export async function encryptAndUploadFile(file: PickedFile): Promise<MediaDescr
   const client = getCryptoClient();
   if (!client) throw new Error('crypto client unavailable');
 
-  const { cipher, key, nonce } = encryptFile(file.bytes);
+  // Private photo data (place, time, device) goes first: every recipient can
+  // decrypt the file, and the node can't clean it.
+  const bytes = stripMediaMetadata(file.bytes);
+  const { cipher, key, nonce } = encryptFile(bytes);
 
   // Multipart body is built in JS (multipart.ts): Expo SDK 58's global fetch
   // rejects RN `{ uri, type, name }` FormData parts, and there is no on-disk
@@ -118,7 +121,7 @@ export async function encryptAndUploadFile(file: PickedFile): Promise<MediaDescr
 
   return {
     cid: String(json.cid),
-    size: file.bytes.length, // plaintext size (UI hint)
+    size: bytes.length, // plaintext size (UI hint)
     mime: file.mime,
     name: file.name,
     key,

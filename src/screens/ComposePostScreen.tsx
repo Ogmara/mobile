@@ -29,6 +29,7 @@ import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 import { uploadMedia, type UploadClient } from '../lib/mediaUpload';
 import { openAccountSetupOr } from '../lib/firstRun';
+import { isMetadataError } from '../lib/uploadError';
 
 type Props = NativeStackScreenProps<NewsStackParamList, 'ComposePost'>;
 
@@ -110,7 +111,7 @@ export default function ComposePostScreen({ route, navigation }: Props) {
           const attachment: Attachment = {
             cid: result.cid,
             mime_type: att.mimeType,
-            size_bytes: att.fileSize || result.size,
+            size_bytes: result.size || att.fileSize,
             filename: safeName,
             thumbnail_cid: result.thumbnail_cid,
           };
@@ -122,7 +123,7 @@ export default function ComposePostScreen({ route, navigation }: Props) {
             showAlert(t('news_upload_unavailable'), t('news_upload_fallback'));
             return uploaded;
           }
-          showAlert(t('error_generic'), `${att.fileName}: ${msg === 'FILE_TOO_LARGE' ? 'file too large (max 50MB)' : msg}`);
+          showAlert(t('error_generic'), `${att.fileName}: ${isMetadataError(e) ? t('media_metadata_failed') : msg === 'FILE_TOO_LARGE' ? 'file too large (max 50MB)' : msg}`);
         }
       }
       return uploaded;

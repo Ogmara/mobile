@@ -218,6 +218,7 @@
   "status_reconnecting": "Reconectando...",
   "status_peers": "{{count}} pares",
   "error_generic": "Algo deu errado",
+  "media_metadata_failed": "Não enviado: não foi possível remover os dados privados (local, hora, câmera) deste arquivo. Ele está danificado ou o formato não é compatível. Tente como JPEG, PNG ou MP4.",
   "media_download_saved": "Salvo nas fotos",
   "media_download_failed": "Não foi possível salvar a imagem",
   "error_network": "Erro de rede",

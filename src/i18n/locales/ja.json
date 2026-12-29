@@ -218,6 +218,7 @@
   "status_reconnecting": "再接続中...",
   "status_peers": "{{count}}ピア",
   "error_generic": "問題が発生しました",
+  "media_metadata_failed": "送信されませんでした。このファイルの個人情報(場所、日時、カメラ)を削除できませんでした。ファイルが破損しているか、対応していない形式です。JPEG、PNG、MP4 でお試しください。",
   "media_download_saved": "写真に保存しました",
   "media_download_failed": "画像を保存できませんでした",
   "error_network": "ネットワークエラー",

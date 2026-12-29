@@ -345,6 +345,7 @@
   "channel_invite_busy_retry": "节点繁忙，请稍后再试。",
   "node_none_found": "未找到节点。请在上方手动添加，或稍后重试。",
   "node_other_network": "此节点位于 {{node}}，但应用设置为 {{app}}。",
+  "node_wrong_id": "此节点使用了另一个节点（{{hosts}}）的 ID，无法使用。",
   "wallet_total_balance": "总余额",
   "wallet_receive": "接收",
   "wallet_receive_hint": "扫描此二维码或分享你的地址以接收 KLV 和代币。",

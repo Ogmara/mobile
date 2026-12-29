@@ -10,9 +10,9 @@ const M2 = 'https://main2';
 const M3 = 'https://main3';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-interface N { net?: string; ms?: number; down?: boolean }
+interface N { net?: string; ms?: number; down?: boolean; wrong?: boolean }
 
-function world(nodes: Record<string, N>, saved = '', pinned = false) {
+function world(nodes: Record<string, N>, saved = '', pinned = false, searchAgainMs?: number) {
   const x = {
     nodes, saved, pinned, sc: [M] as string[], scMs: 1, saveFails: false, known: true, faster: null as string | null,
     quick: null as string | null, quickMs: 1,
@@ -24,6 +24,7 @@ function world(nodes: Record<string, N>, saved = '', pinned = false) {
       const n = x.nodes[c.u];
       await sleep(n?.ms ?? 1);
       if (!n || n.down) throw new Error('down');
+      if (n.wrong) throw Object.assign(new Error('wrong'), { name: 'NodeMismatchError' });
       return { network: n.net, peers: 1 };
     },
     otherNetwork: async (n) => (x.known ? n === 'testnet' : null),
@@ -38,7 +39,7 @@ function world(nodes: Record<string, N>, saved = '', pinned = false) {
     openSocket: (u) => { x.log.push(`ws ${u}`); },
     closeSocket: () => { x.log.push('close'); },
     status: (st) => { x.status = st; },
-  });
+  }, undefined, searchAgainMs);
   const restore = async (c: { u: string } | null) => { x.log.push(`wallet ${c?.u ?? '-'}`); };
   return { x, s, restore };
 }
@@ -403,4 +404,70 @@ test('favourite: one that answers is never left for a faster node', async () => 
   s.reconnect();
   await sleep(20);
   assert.deepEqual([s.url(), log], [FAV, [FAV]]);
+});
+
+test('a node refused later is left for another one, also the favourite', async () => {
+  const { x, s, restore } = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet' } }, M, true);
+  await s.start(restore);
+  x.nodes[M]!.down = true; // its checked health now fails
+  x.sc = [M, M2];
+  s.nodeRefused(M2); // an old socket: not the node in use
+  assert.equal(x.used, M);
+  s.nodeRefused(M);
+  await sleep(30);
+  await s.saved();
+  assert.deepEqual([x.used, x.status, s.confirmed()], [M2, 'connected', true]);
+});
+
+test('a refused node: the search is repeated until another one answers', async () => {
+  const { x, s, restore } = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet', down: true } }, M, false, 40);
+  await s.start(restore);
+  x.nodes[M]!.down = true;
+  x.sc = [M, M2];
+  s.nodeRefused(M);
+  await sleep(25);
+  assert.equal(x.status, 'disconnected');
+  x.nodes[M2]!.down = false;
+  await sleep(80);
+  assert.deepEqual([x.used, x.status], [M2, 'connected']);
+});
+
+test('a pick refused during that search does not end the repeating', async () => {
+  const { x, s, restore } = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet', down: true }, [T]: { net: 'testnet' } }, M, false, 40);
+  await s.start(restore);
+  x.nodes[M]!.down = true;
+  x.sc = [M, M2];
+  s.nodeRefused(M);
+  await sleep(25);
+  assert.equal(await s.pick(T), false); // on the other network
+  await sleep(25);
+  assert.equal(s.confirmed(), false);
+  x.nodes[M2]!.down = false;
+  await sleep(80);
+  assert.deepEqual([x.used, x.status], [M2, 'connected']);
+});
+
+test('a pick that names another node is refused: nothing is saved, a node is searched for', async () => {
+  const { x, s, restore } = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet', wrong: true } }, M);
+  await s.start(restore);
+  await assert.rejects(s.pick(M2), { name: 'NodeMismatchError' });
+  await s.saved();
+  assert.deepEqual([x.used, x.saved, x.pinned, x.status], [M, M, false, 'connected']);
+
+  const fresh = world({ [M]: { net: 'mainnet', ms: 20 }, [M2]: { net: 'mainnet', wrong: true } });
+  const started = fresh.s.start(fresh.restore);
+  await assert.rejects(fresh.s.pick(M2), { name: 'NodeMismatchError' });
+  await started;
+  await sleep(60);
+  assert.deepEqual([fresh.x.used, fresh.x.status], [M, 'connected']);
+});
+
+test('a pick of the node in use that is refused now: another one is searched for', async () => {
+  const { x, s, restore } = world({ [M]: { net: 'mainnet' }, [M2]: { net: 'mainnet' } }, M);
+  await s.start(restore);
+  x.nodes[M]!.wrong = true;
+  x.sc = [M2];
+  await assert.rejects(s.pick(M), { name: 'NodeMismatchError' });
+  await sleep(30);
+  assert.deepEqual([x.used, x.status], [M2, 'connected']);
 });

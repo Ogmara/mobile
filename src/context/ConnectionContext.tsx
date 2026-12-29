@@ -8,7 +8,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import i18n from 'i18next';
 import { AppState, type AppStateStatus } from 'react-native';
-import { OgmaraClient, WsSubscription, subscribe, buildDeviceClaim, type WsEvent } from '@ogmara/sdk';
+import { NodeMismatchError, OgmaraClient, WsSubscription, subscribe, buildDeviceClaim, type WsEvent } from '@ogmara/sdk';
 import type { WalletSigner } from '@ogmara/sdk';
 import { getSetting, setSetting } from '../lib/settings';
 import { chooseNode } from '../lib/nodeLatency';
@@ -191,7 +191,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   function newSession() {
     return createNodeSession<OgmaraClient>({
       newClient: newNodeClient,
-      health: (c) => c.health(),
+      health: (c) => c.checkedHealth(),
       otherNetwork: onOtherNetwork,
       savedUrl: savedNodeUrl,
       remembered: rememberedNode,
@@ -319,6 +319,10 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
         autoReconnect: true,
         reconnectDelay: 1000,
         maxReconnectDelay: 30000,
+        onError: (e) => {
+          debugLog('warn', 'WebSocket refused', e);
+          if (e instanceof NodeMismatchError) session.nodeRefused(nodeUrl);
+        },
         onEvent: (event) => {
           eventHandlersRef.current.forEach((handler) => handler(event));
         },

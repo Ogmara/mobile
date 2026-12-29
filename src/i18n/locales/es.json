@@ -345,6 +345,7 @@
   "channel_invite_busy_retry": "El nodo está ocupado. Inténtalo de nuevo en breve.",
   "node_none_found": "No se encontraron nodos. Añade uno manualmente arriba, o inténtalo de nuevo más tarde.",
   "node_other_network": "Este nodo está en {{node}}, pero la app está configurada para {{app}}.",
+  "node_wrong_id": "Este nodo usa el ID de otro nodo ({{hosts}}). No se puede usar.",
   "wallet_total_balance": "Saldo total",
   "wallet_receive": "Recibir",
   "wallet_receive_hint": "Escanea este código o comparte tu dirección para recibir KLV y tokens.",

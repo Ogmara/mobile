@@ -347,6 +347,7 @@
   "channel_invite_busy_retry": "The node is busy. Please try again shortly.",
   "node_none_found": "No nodes found. Add one manually above, or try again later.",
   "node_other_network": "This node is on {{node}}, but the app is set to {{app}}.",
+  "node_wrong_id": "This node uses the ID of another node ({{hosts}}). It can't be used.",
   "wallet_total_balance": "Total Balance",
   "wallet_receive": "Receive",
   "wallet_receive_hint": "Scan this code or share your address to receive KLV and tokens.",

@@ -68,7 +68,12 @@ export function savedForStart(s: SavedNode, other: (url: string) => boolean): Sa
 /** Wait after the start before a missed favourite is asked once more. */
 const LOOK_AGAIN_MS = 30_000;
 
-export function createNodeSession<C>(d: NodeSessionDeps<C>, lookAgainMs = LOOK_AGAIN_MS) {
+/** Wait between two searches when a refused node had to be left and none was found. */
+const SEARCH_AGAIN_MS = 60_000;
+
+export function createNodeSession<C>(
+  d: NodeSessionDeps<C>, lookAgainMs = LOOK_AGAIN_MS, searchAgainMs = SEARCH_AGAIN_MS,
+) {
   let url = '';
   let client: C | null = null;
   /** The current node answered on our network. */
@@ -165,6 +170,18 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>, lookAgainMs = LOOK_A
     }
   }
 
+  let again: ReturnType<typeof setTimeout> | undefined;
+  /** There is no socket to report again, so this repeats itself until there is a node. */
+  async function searchUntilFound(): Promise<void> {
+    clearTimeout(again);
+    const mine = picks;
+    await search();
+    if (confirmed || mine !== picks) return;
+    clearTimeout(again); // another search may have set it meanwhile
+    again = setTimeout(() => { if (!confirmed && mine === picks) void searchUntilFound(); }, searchAgainMs);
+    (again as { unref?: () => void }).unref?.();
+  }
+
   return {
     /**
      * App start. `restore` loads the wallet for the client it is given (null
@@ -218,7 +235,11 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>, lookAgainMs = LOOK_A
       if (better && mine === picks && client === now) await adopt(better, mine);
     },
 
-    /** The user's pick. False when the node is on another network: nothing changed then. */
+    /**
+     * The user's pick. False when the node is on another network, and the SDK's
+     * `NodeMismatchError` when it names another node's ID: nothing changed then,
+     * except that the node in use is left if it is the one refused.
+     */
     async pick(u: string): Promise<boolean> {
       const mine = ++picks;
       picking++;
@@ -226,11 +247,17 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>, lookAgainMs = LOOK_A
       refused = false;
       try {
         const c = await d.newClient(u);
-        const h = await d.health(c).catch(() => null);
+        let wrong: Error | undefined;
+        const h = await d.health(c).catch((e) => {
+          if (e?.name === 'NodeMismatchError') wrong = e;
+          return null;
+        });
         const other = h && (await d.otherNetwork(h.network));
-        if (mine !== picks) return !other;
-        if (other) {
+        if (mine !== picks) return !other && !wrong;
+        if (other || wrong) {
           refused = true;
+          if (u === url) confirmed = false; // the node in use can't be used any more
+          if (wrong) throw wrong;
           return false;
         }
         use(u, c);
@@ -247,7 +274,7 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>, lookAgainMs = LOOK_A
         picking--;
         if (refused && mine === picks) {
           if (confirmed) d.status('connected');
-          else void search();
+          else void searchUntilFound();
         }
       }
     },
@@ -258,6 +285,13 @@ export function createNodeSession<C>(d: NodeSessionDeps<C>, lookAgainMs = LOOK_A
         d.openSocket(url);
         if (started && !searching) void backToFavorite().catch(() => {});
       } else if (!picking) void search();
+    },
+
+    /** The current node turned out to name the ID of another one: find another node. */
+    nodeRefused(u: string): void {
+      if (u !== url || !started) return;
+      confirmed = false;
+      if (!picking) void searchUntilFound();
     },
 
     /** Signed out: the same node, with a client that never had the old signer. */

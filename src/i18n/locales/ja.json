@@ -345,6 +345,7 @@
   "channel_invite_busy_retry": "ノードが混雑しています。しばらくしてからもう一度お試しください。",
   "node_none_found": "ノードが見つかりません。上から手動で追加するか、後でもう一度お試しください。",
   "node_other_network": "このノードは {{node}} 上にありますが、アプリは {{app}} に設定されています。",
+  "node_wrong_id": "このノードは別のノード（{{hosts}}）の ID を使用しています。このノードは使用できません。",
   "wallet_total_balance": "合計残高",
   "wallet_receive": "受け取る",
   "wallet_receive_hint": "このコードをスキャンするか、アドレスを共有してKLVやトークンを受け取りましょう。",

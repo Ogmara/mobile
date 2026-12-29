@@ -6,7 +6,7 @@
  * Supports manual URL entry, delete for custom/dead nodes.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -18,10 +18,10 @@ import {
   Modal,
 } from 'react-native';
 import KeyboardAwareView from './KeyboardAwareView';
-import { OgmaraClient, pingNode } from '@ogmara/sdk';
+import { NodeMismatchError, OgmaraClient, pingNode } from '@ogmara/sdk';
 import { useTranslation } from 'react-i18next';
 import { useTheme, spacing, fontSize, radius } from '../theme';
-import { getAvailableNodes, getCurrentNodeUrl, removeKnownNode } from '../lib/api';
+import { getAvailableNodes, removeKnownNode } from '../lib/api';
 import { getKleverNetwork } from '../lib/klever';
 import { isOtherNetwork } from '../lib/networkChoice';
 import { useConnection } from '../context/ConnectionContext';
@@ -38,18 +38,19 @@ interface Props {
 export default function NodeSelector({ visible, onClose }: Props) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const { connectToNode } = useConnection();
+  // The node really in use, also while the saved one is still being written.
+  const { connectToNode, nodeUrl: currentUrl } = useConnection();
   const [nodes, setNodes] = useState<NodeWithPing[]>([]);
   const [loading, setLoading] = useState(false);
-  const [currentUrl, setCurrentUrl] = useState('');
   const [manualUrl, setManualUrl] = useState('');
   const [addError, setAddError] = useState('');
+  /** Counts the choices, so that of two quick taps the last one counts. */
+  const choice = useRef(0);
+  const [checking, setChecking] = useState('');
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const url = await getCurrentNodeUrl();
-      setCurrentUrl(url);
       // SC-driven discovery (on-chain registry + peers + known nodes). No hardcoded
       // seed — an empty result just means nothing was reachable; the user can add one.
       const discovered = await getAvailableNodes();
@@ -64,45 +65,67 @@ export default function NodeSelector({ visible, onClose }: Props) {
     if (visible) {
       refresh();
       setAddError('');
+    } else {
+      choice.current++;
+      setChecking('');
     }
   }, [visible, refresh]);
 
-  const handleSelect = async (url: string) => {
+  /** False when the app stays on its node. */
+  const handleSelect = async (url: string): Promise<boolean> => {
+    const mine = ++choice.current;
     // Live switch through the connection manager (recreates the client, re-binds
     // device keys, persists the node). An explicit user choice, which the
     // automatic best-ping choice never overrides. No app restart needed.
-    if (!(await connectToNode(url))) {
-      await refresh(); // it is on the other network: gone from the new list
-      return;
+    setAddError('');
+    setChecking(url);
+    let wrong = await new OgmaraClient({ nodeUrl: url, timeout: 3000 }).checkedHealth().then(() => null, (e) => e);
+    if (mine !== choice.current) return false; // another tap, or the list was closed
+    let connected = false;
+    // Not reachable right now: still the user's choice.
+    if (!(wrong instanceof NodeMismatchError)) {
+      connected = await connectToNode(url).catch((e) => { wrong = e; return false; });
+      if (mine !== choice.current) return false; // must not close the list under a newer tap
     }
-    setCurrentUrl(url);
+    setChecking('');
+    if (wrong instanceof NodeMismatchError) {
+      setAddError(t('node_wrong_id', { hosts: wrong.expected }));
+      return false;
+    }
+    if (!connected) {
+      await refresh(); // it is on the other network: gone from the new list
+      return false;
+    }
     onClose();
+    return true;
   };
 
   const handleAddManual = async () => {
     let url = manualUrl.trim().replace(/\/$/, '');
     if (!url) return;
+    const mine = ++choice.current; // a later tap in the list wins
+    const fail = (text: string) => { if (mine === choice.current) setAddError(text); };
     setAddError('');
+    setChecking('');
 
     // Strip /api suffix — the SDK appends /api/v1/... automatically
     url = url.replace(/\/api\/?$/, '');
 
     try {
-      const ping = await pingNode(url, 5000, { allowPrivateHosts: true });
-      if (ping < Infinity) {
-        const { network } = await new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health();
+      // First, because a ping does not say why a node can't be used.
+      const { network } = await new OgmaraClient({ nodeUrl: url, timeout: 5000 }).checkedHealth();
+      if ((await pingNode(url, 5000, { allowPrivateHosts: true })) < Infinity) {
         const ours = await getKleverNetwork();
         if (isOtherNetwork(network, ours)) {
-          setAddError(t('node_other_network', { node: network, app: ours }));
+          fail(t('node_other_network', { node: network, app: ours }));
           return;
         }
-        await handleSelect(url);
-        setManualUrl('');
+        if (mine === choice.current && (await handleSelect(url))) setManualUrl('');
       } else {
-        setAddError('Not an Ogmara node (no valid /api/v1/health response)');
+        fail('Not an Ogmara node (no valid /api/v1/health response)');
       }
-    } catch {
-      setAddError('Not an Ogmara node (no valid /api/v1/health response)');
+    } catch (e) {
+      fail(e instanceof NodeMismatchError ? t('node_wrong_id', { hosts: e.expected }) : 'Not an Ogmara node (no valid /api/v1/health response)');
     }
   };
 
@@ -141,6 +164,7 @@ export default function NodeSelector({ visible, onClose }: Props) {
       style={[
         styles.nodeItem,
         { backgroundColor: item.url === currentUrl ? colors.bgTertiary : colors.bgSecondary },
+        item.url === checking && { opacity: 0.5 },
       ]}
       onPress={() => handleSelect(item.url)}
       onLongPress={() => handleDelete(item.url)}

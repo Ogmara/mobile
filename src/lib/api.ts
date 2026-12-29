@@ -12,6 +12,7 @@ import {
   OgmaraClient,
   discoverAndPingNodes,
   discoverNodesViaSc,
+  checkNodeIdentity,
   pingNode,
   validateNodeUrl,
   type NodeWithPing,
@@ -159,7 +160,7 @@ async function searchNodes(): Promise<NodeWithPing[]> {
   const extraPings: NodeWithPing[] = await Promise.all(extras.map(async (url) => ({ url, ping: await ping(url) })));
   // No node that anchored lately answers: the older ones may still work.
   const older = await pingOlderNodes(scNodes, [...discovered, ...extraPings], ping, async (url) => {
-    const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 5000 }).health(), 5000, null);
+    const h = await withLimit(new OgmaraClient({ nodeUrl: url, timeout: 5000 }).checkedHealth(), 6500, null);
     return h !== null && !isOtherNetwork(h.network, await getKleverNetwork());
   }, nowSecs);
 
@@ -201,6 +202,16 @@ export async function rememberedNode(saved: string): Promise<string | null> {
     .filter((u) => validateNodeUrl(u, { allowPrivateHosts: true }));
   const ask = (limitMs: number) => async (url: string) => {
     const h = await new OgmaraClient({ nodeUrl: url, timeout: limitMs }).health();
+    // Not remembered any longer when it names the ID of another node. Doesn't hold up
+    // the start: nodeSession checks it before it is used. The favourite stays saved.
+    if (h.node_id && h.network) {
+      void checkNodeIdentity(url, h.node_id, h.network).then(async ({ status }) => {
+        if (status !== 'mismatch') return;
+        for (const key of ['knownNodes', 'fastNodes'] as const) {
+          await setSetting(key, JSON.stringify((await urlList(key)).filter((u) => u !== url)));
+        }
+      }).catch(() => {});
+    }
     return network !== null && !isOtherNetwork(h.network, network);
   };
   if ((await getSetting('nodePinned')) !== '1') return quickPick(urls, saved, ask(QUICK_LIMIT_MS));
@@ -293,7 +304,7 @@ export async function missedFavorite(url: string): Promise<string | null> {
   const favorite = s.favorite || (s.pinned ? s.url : '');
   if (!favorite || favorite === url) return null;
   const h = await withLimit(
-    new OgmaraClient({ nodeUrl: favorite, timeout: FIRST_PING_TIMEOUT_MS }).health(), FIRST_PING_TIMEOUT_MS, null,
+    new OgmaraClient({ nodeUrl: favorite, timeout: FIRST_PING_TIMEOUT_MS }).checkedHealth(), FIRST_PING_TIMEOUT_MS + 1500, null,
   );
   return h !== null && !isOtherNetwork(h.network, await getKleverNetwork()) ? favorite : null;
 }

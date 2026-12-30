@@ -495,7 +495,7 @@ export default function DmConversationScreen({ route, navigation }: Props) {
 
   // ── Message Actions ──
 
-  const handleSend = useCallback(async () => {
+  const sendMessage = useCallback(async () => {
     const text = input.trim();
     if ((!text && pendingEncryptedMedia.length === 0) || !client || !signer || !myAddress) return;
 
@@ -523,8 +523,8 @@ export default function DmConversationScreen({ route, navigation }: Props) {
         // re-apply even if the server page is unchanged (its live echo may
         // already have been fetched before this patch landed).
         lastFetchRef.current = '';
-        setEditingMsg(null);
-        setInput('');
+        setEditingMsg((cur) => (cur?.msgId === editingMsg.msgId ? null : cur));
+        setInput((cur) => (cur.trim() === text ? '' : cur));
       } catch (e) {
         const msg = e instanceof Error ? e.message : '';
         debugLog('warn', `DM edit failed: ${msg}`);
@@ -557,8 +557,8 @@ export default function DmConversationScreen({ route, navigation }: Props) {
         const next = [localMsg, ...prev];
         return next.length > MAX_LOCAL_MESSAGES ? next.slice(0, MAX_LOCAL_MESSAGES) : next;
       });
-      setInput('');
-      setPendingEncryptedMedia([]);
+      setInput((cur) => (cur.trim() === text ? '' : cur));
+      setPendingEncryptedMedia((cur) => cur.filter((m) => !sentMedia.includes(m)));
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `DM send failed: ${msg}`);
@@ -566,6 +566,21 @@ export default function DmConversationScreen({ route, navigation }: Props) {
       showInfo(t('chat_send'), key ? t(key) : msg.slice(0, 150));
     }
   }, [input, client, signer, myAddress, peerAddress, editingMsg, t, pendingEncryptedMedia]);
+
+  // One at a time: a send can wait for a new key, and a second tap would repeat it.
+  const sendingRef = useRef(false);
+  const [sending, setSending] = useState(false);
+  const handleSend = useCallback(async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await sendMessage();
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }, [sendMessage]);
 
   const handlePickMedia = useCallback(async () => {
     if (!client || !signer || uploading) return;
@@ -825,9 +840,9 @@ export default function DmConversationScreen({ route, navigation }: Props) {
             multiline
           />
           <TouchableOpacity
-            style={[styles.sendBtn, { backgroundColor: (input.trim() || pendingEncryptedMedia.length > 0) ? colors.accentPrimary : colors.textSecondary }]}
+            style={[styles.sendBtn, { backgroundColor: !sending && (input.trim() || pendingEncryptedMedia.length > 0) ? colors.accentPrimary : colors.textSecondary }]}
             onPress={handleSend}
-            disabled={!input.trim() && pendingEncryptedMedia.length === 0}
+            disabled={sending || (!input.trim() && pendingEncryptedMedia.length === 0)}
           >
             <Text style={{ color: colors.textInverse, fontWeight: '600' }}>
               {editingMsg ? t('save') : t('chat_send')}

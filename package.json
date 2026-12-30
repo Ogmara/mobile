@@ -1,6 +1,6 @@
 {
   "name": "@ogmara/mobile",
-  "version": "0.67.0",
+  "version": "0.67.1",
   "description": "Ogmara mobile app — decentralized chat and news on Klever blockchain",
   "main": "index.ts",
   "scripts": {
@@ -66,7 +66,7 @@
     "postcss": "^8.5.26",
     "browserslist": "^4.28.8",
     "@expo/fingerprint": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.25"
     }
   },
   "private": true,
@@ -77,5 +77,5 @@
   "homepage": "https://ogmara.org",
   "license": "MIT",
   "author": "Ogmara Contributors",
-  "//overrides-minimatch": "minimatch 7.0.0-11.0.0 carries a globparts-amplification DoS (GHSA-g3hv-75wg-m249). @expo/fingerprint 0.21.10 pins ^10.2.6 so no Expo release reaches the patched range yet; build tooling only (never bundled). Remove this override once @expo/fingerprint depends on minimatch >=11.0.1."
+  "//overrides-minimatch": "minimatch 7.0.0-11.0.0 carries a globparts-amplification DoS (GHSA-g3hv-75wg-m249), 11.0.0-11.0.24 a compile-time DoS (GHSA-p9q2-3w37-w9wr). @expo/fingerprint 0.21.10 pins ^10.2.6 so no Expo release reaches the patched range yet; build tooling only (never bundled). Remove this override once @expo/fingerprint depends on minimatch >=11.0.25."
 }

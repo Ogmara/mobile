@@ -12,6 +12,9 @@ import { scopedGet, scopedSet, scopedGetFor, scopedSetFor } from './walletScope'
 // wallet switch.
 const STORAGE_KEY = 'ogmara_joined_channels';
 
+/** Stored ids; versions before 0.68.0 could store an empty entry (`null`). */
+const idsOf = (arr: unknown[]): Set<number> => new Set(arr.filter((id): id is number => Number.isSafeInteger(id)));
+
 /** Add a channel to the joined set. */
 export async function addJoinedChannel(channelId: number): Promise<void> {
   const ids = await loadJoinedChannels();
@@ -40,7 +43,7 @@ export async function addJoinedChannelsFor(address: string, channelIds: number[]
   try {
     const raw = await scopedGetFor(address, STORAGE_KEY);
     const arr = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(arr)) ids = new Set(arr);
+    if (Array.isArray(arr)) ids = idsOf(arr);
   } catch { /* treat as empty */ }
   for (const id of channelIds) ids.add(id);
   await scopedSetFor(address, STORAGE_KEY, JSON.stringify([...ids]));
@@ -67,7 +70,7 @@ export async function loadJoinedChannels(): Promise<Set<number>> {
     const raw = await scopedGet(STORAGE_KEY);
     if (!raw) return new Set();
     const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) return new Set(arr);
+    if (Array.isArray(arr)) return idsOf(arr);
   } catch { /* ignore */ }
   return new Set();
 }
@@ -81,7 +84,7 @@ export async function loadJoinedChannelsFor(address: string): Promise<Set<number
     const raw = await scopedGetFor(address, STORAGE_KEY);
     if (!raw) return new Set();
     const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) return new Set(arr);
+    if (Array.isArray(arr)) return idsOf(arr);
   } catch { /* ignore */ }
   return new Set();
 }

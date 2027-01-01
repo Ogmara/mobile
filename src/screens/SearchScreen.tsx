@@ -80,7 +80,8 @@ export default function SearchScreen() {
     // Search channels by name/slug
     if (filter === 'all' || filter === 'channels') {
       try {
-        const chResp = await client.listChannels(1, 50);
+        // Nodes before l2-node 0.169.0 ignore `q`, so the answer is filtered here too.
+        const chResp = await client.listChannels(1, 50, undefined, { q });
         for (const ch of chResp.channels) {
           if (
             ch.slug.toLowerCase().includes(q) ||

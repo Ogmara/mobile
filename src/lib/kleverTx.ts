@@ -16,7 +16,7 @@ import { activeKeySpelling, isUnrevokedDelegation, waitForTransaction } from './
 import { vaultGetSigner } from './vault';
 import { getKleverNetwork, KLEVER_HOSTS } from './klever';
 import { encodeTransferNote } from './transferNote';
-import { findChannel, registerChannel } from './channelOnChain';
+import { findChannel, readChannelType, registerChannel } from './channelOnChain';
 import { createTxGuard, type ChainTx } from './txGuard';
 import i18n from '../i18n/init';
 import type { KleverNetwork } from './klever';
@@ -289,9 +289,13 @@ async function broadcastImpl(
   try { sendData = JSON.parse(sendText); } catch { sendData = null; }
 
   const rawTx = sendData?.data?.result;
-  if (!rawTx?.RawData && !rawTx?.rawData) {
+  // A refused call comes back as HTTP 400 WITH a transaction that has no fees.
+  // Signing that one only hides the contract's reason behind a fee error.
+  if (!sendResp.ok || (!rawTx?.RawData && !rawTx?.rawData)) {
     if (!sendResp.ok || sendData?.error) {
-      throw new Error(parseKleverError(sendText, sendResp.status));
+      // Only the reason: the transaction next to it contains words like "Nonce".
+      const reason = sendData?.error ? JSON.stringify({ error: sendData.error }) : sendText;
+      throw new Error(parseKleverError(reason, sendResp.status));
     }
     throw new Error('Node did not return a transaction to sign');
   }
@@ -418,6 +422,32 @@ export async function registerUser(
   });
 }
 
+/** Asks a view of the contract with one argument. Network and contract are read once, at the start. */
+async function contractView(): Promise<(funcName: string, argHex: string) => Promise<any>> {
+  const provider = PROVIDERS[await getKleverNetwork()];
+  const scAddress = await resolveContractAddress();
+  return async (funcName: string, argHex: string) => {
+    const resp = await fetchWithTimeout(`${provider.node}/vm/hex`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scAddress, funcName, args: [argHex] }),
+    });
+    return resp.json();
+  };
+}
+
+/** Who registered a channel slug, for the form's live check; null = nobody. Throws without a clear answer. */
+export async function lookupChannelSlug(slug: string, wallet: string): Promise<{ id: number; mine: boolean } | null> {
+  const found = await findChannel(stringToHex(slug), await contractView());
+  return found && { id: found.id, mine: found.creator === Array.from(addressToPubkey(wallet), (b) => b.toString(16).padStart(2, '0')).join('') };
+}
+
+export interface RegisteredChannel {
+  id: number;
+  /** Set when this wallet had registered the name before, and nothing was paid now. */
+  registeredType?: 0 | 1;
+}
+
 /**
  * Register a public channel on chain (~4.8 KLV) and return its ID; null when
  * the account changed before anything was paid. See channelOnChain.ts.
@@ -428,30 +458,27 @@ export async function registerChannelOnChain(
   wallet: string,
   sameAccount: () => boolean,
   onWaiting: () => void,
-): Promise<number | null> {
-  const provider = PROVIDERS[await getKleverNetwork()];
-  const scAddress = await resolveContractAddress();
-  const view = async (funcName: string, argHex: string) => {
-    const resp = await fetchWithTimeout(`${provider.node}/vm/hex`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scAddress, funcName, args: [argHex] }),
-    });
-    return resp.json();
-  };
-  return registerChannel({
+): Promise<RegisteredChannel | null> {
+  const view = await contractView();
+  let paid = false;
+  const id = await registerChannel({
     owner: Array.from(addressToPubkey(wallet), (b) => b.toString(16).padStart(2, '0')).join(''),
     find: () => findChannel(stringToHex(slug), view),
     sameAccount,
-    create: () => invokeContract({
-      functionName: 'createChannel',
-      args: [stringToHex(slug), numberToHex(channelType)],
-    }),
+    create: () => {
+      paid = true;
+      return invokeContract({
+        functionName: 'createChannel',
+        args: [stringToHex(slug), numberToHex(channelType)],
+      });
+    },
     wait: waitForTxResult,
     takenText: () => i18n.t('channel_name_taken'),
     pendingText: () => i18n.t('channel_not_confirmed'),
     onWaiting,
   });
+  if (id === null || paid) return id === null ? null : { id };
+  return { id, registeredType: readChannelType(await view('getChannelInfo', numberToHex(id))) };
 }
 
 /** Send a KLV tip. Amount in atomic units. */

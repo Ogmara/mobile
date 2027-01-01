@@ -13,7 +13,8 @@
  * Uses SDK client.createChannel() for clean API interaction.
  */
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { newPrivateSlug, SlugField, type SlugView } from '@ogmara/sdk';
 import {
   View,
   Text,
@@ -28,7 +29,8 @@ import { useNavigation } from '@react-navigation/native';
 import { useTheme, spacing, fontSize, radius } from '../theme';
 import { useConnection } from '../context/ConnectionContext';
 import { debugLog } from '../lib/debug';
-import { registerChannelOnChain } from '../lib/kleverTx';
+import { channelInputProblem, isNotFound, isUnpublished } from '../lib/channelCreate';
+import { lookupChannelSlug, registerChannelOnChain } from '../lib/kleverTx';
 import { addJoinedChannelFor } from '../lib/joinedChannels';
 import { pinOwnPrivateChannel } from '../lib/channelCrypto';
 import { isSameAccount } from '../lib/accountGuard';
@@ -52,21 +54,56 @@ export default function CreateChannelScreen() {
   const walletAddressRef = useRef(walletAddress);
   walletAddressRef.current = walletAddress;
   const navigation = useNavigation();
-  const [slug, setSlug] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [description, setDescription] = useState('');
   const [channelType, setChannelType] = useState<0 | 1 | 2>(0);
   const [creating, setCreating] = useState(false);
   const [status, setStatus] = useState('');
 
+  // The slug field: follows the display name until the user types a slug, and
+  // asks the contract whether it is free. Never for a private channel: its name
+  // must not leave the device, and its slug is internal.
+  const [slugView, setSlugView] = useState<SlugView>({ slug: '', state: { kind: 'idle' } });
+  const fieldRef = useRef<SlugField | null>(null);
+  fieldRef.current ??= new SlugField({
+    lookup: (slug) => lookupChannelSlug(slug, walletAddressRef.current ?? ''),
+    wallet: () => walletAddressRef.current ?? '',
+    onChange: setSlugView,
+  });
+  const slugField = fieldRef.current;
+  useEffect(() => () => slugField.dispose(), [slugField]);
+  const chooseType = (type: 0 | 1 | 2) => {
+    setChannelType(type);
+    slugField.setActive(type !== 2);
+  };
+  const slugState = slugView.state;
+  /** Not while the check runs: a suggested slug may still change then. */
+  const slugReady = ['free', 'mine', 'unknown'].includes(slugState.kind);
+  const slugNote = (): { text: string; color: string } | null => {
+    switch (slugState.kind) {
+      case 'checking': return { text: t('channel_slug_checking'), color: colors.textSecondary };
+      case 'free': return slugView.replaced
+        ? { text: t('channel_slug_replaced', { slug: slugView.replaced }), color: colors.textSecondary }
+        : { text: `✓ ${t('channel_slug_free')}`, color: colors.success };
+      case 'taken': return { text: `✗ ${t('channel_slug_taken')}`, color: colors.error };
+      case 'mine': return { text: t('channel_slug_mine'), color: colors.textSecondary };
+      case 'unknown': return { text: t('channel_slug_unknown'), color: colors.textSecondary };
+      case 'invalid': return { text: t('channel_slug_invalid'), color: colors.error };
+      default: return null;
+    }
+  };
+  const note = slugNote();
+
   const handleCreate = async () => {
-    // `_` removed from the allowed charset: validation.rs rejects it
-    // outright for a channel slug, so keeping it here just meant a
-    // user-visible "invalid slug" failure after already submitting — now
-    // matches web/desktop's charset exactly.
-    const trimmedSlug = slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
-    if (!trimmedSlug) {
-      showAlert(t('error_generic'), t('channel_slug_required'));
+    // Read once: the form stays usable while the payment is confirmed.
+    const type = channelType;
+    const isPrivate = type === 2;
+    const slug = isPrivate ? newPrivateSlug() : slugView.slug;
+    const name = displayName.trim();
+    const about = description.trim();
+    const problem = isPrivate && !name ? 'channel_name_required' : channelInputProblem(slug, name, about);
+    if (problem) {
+      showAlert(t('error_generic'), t(problem));
       return;
     }
     // `walletAddress` / `client.address` are required up front so the
@@ -95,17 +132,45 @@ export default function CreateChannelScreen() {
       // file-level doc comment for why that's no longer done here.
       let channelId: number | undefined;
 
-      if (channelType !== 2) {
+      if (!isPrivate) {
         // Public / Read-Public are registered on-chain; the SC assigns the ID.
         setStatus(t('channel_create_onchain'));
-        const id = await registerChannelOnChain(trimmedSlug, channelType, walletAddress, stillSame,
+        const registered = await registerChannelOnChain(slug, type, walletAddress, stillSame,
           () => setStatus(t('channel_create_confirming')));
-        if (id === null) {
+        if (!registered) {
           // Switched before anything was paid.
           showAlert(t('channel_create_interrupted'), t('channel_create_interrupted_private'));
           return;
         }
-        channelId = id;
+        if (registered.registeredType !== undefined) {
+          // This wallet registered the name before. Complete the channel only
+          // if it was never published; a finished one must not be overwritten.
+          let known;
+          try {
+            known = await client.getChannel(registered.id);
+          } catch (e) {
+            // Any other error says nothing about the channel: shown as it is.
+            if (!isNotFound(e)) throw e;
+          }
+          if (!stillSame()) {
+            showAlert(t('channel_create_interrupted'), t('channel_create_interrupted_private'));
+            return;
+          }
+          // Deleted, or registered a moment ago and not seen by this node yet.
+          let stop = '';
+          if (!known?.channel) stop = 'channel_unknown_to_node';
+          else if (!isUnpublished(known.channel)) stop = 'channel_already_yours';
+          else if (registered.registeredType !== type) {
+            // The registered type counts. Show it and let the user decide.
+            chooseType(registered.registeredType);
+            stop = 'channel_type_registered';
+          }
+          if (stop) {
+            showAlert(t('error_generic'), t(stop));
+            return;
+          }
+        }
+        channelId = registered.id;
       } else {
         setStatus(t('channel_create_deriving'));
       }
@@ -117,17 +182,17 @@ export default function CreateChannelScreen() {
         debugLog('warn', 'Channel creation aborted: account switched mid-flow');
         showAlert(
           t('channel_create_interrupted'),
-          t(channelType !== 2 ? 'channel_create_interrupted_onchain' : 'channel_create_interrupted_private'),
+          t(isPrivate ? 'channel_create_interrupted_private' : 'channel_create_interrupted_onchain'),
         );
         return;
       }
       setStatus(t('channel_create_publishing'));
       const resp = await client.createChannel({
         channelId,
-        slug: trimmedSlug,
-        channelType,
-        displayName: displayName.trim() || undefined,
-        description: description.trim() || undefined,
+        slug,
+        channelType: type,
+        displayName: name || undefined,
+        description: about || undefined,
         // P4: all new channels are E2E-encrypted (forced on, no toggle), matching
         // web and desktop. Omitting this would let the node fall back to
         // type-based defaults and leave mobile-created public channels plaintext.
@@ -145,17 +210,20 @@ export default function CreateChannelScreen() {
       // Verify-before-cover (0.58.0): pin ourselves as this private channel's
       // creator from our own first contact — a pin always wins over whatever
       // ChannelCreate a node later serves. Explicit account, like above.
-      if (channelType === 2) await pinOwnPrivateChannel(start.wallet!, client, resp.channel_id);
+      if (isPrivate) await pinOwnPrivateChannel(start.wallet!, client, resp.channel_id);
       // Created successfully under the starting account; if the user has
       // since switched, don't pop a success dialog over the other account.
       if (!stillSame()) return;
 
-      showAlert(t('channel_created'), `#${trimmedSlug}`, [
+      showAlert(t('channel_created'), name || `#${slug}`, [
         { text: t('done'), onPress: () => navigation.goBack() },
       ]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : '';
       debugLog('warn', `Channel creation failed: ${msg}`);
+      // Keep this slug and ask again who holds it: it may be registered by now, and a
+      // new suggestion would make the user pay for a second channel.
+      if (!isPrivate) { slugField.setSlug(slug); slugField.recheck(); }
       void showTxError(e, t('channel_create_failed'));
     } finally {
       setCreating(false);
@@ -176,17 +244,22 @@ export default function CreateChannelScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={[styles.heading, { color: colors.textPrimary }]}>{t('channel_create')}</Text>
 
-        <Text style={[styles.label, { color: colors.textSecondary }]}>{t('channel_slug_label')}</Text>
-        <TextInput
-          style={[styles.input, { color: colors.textPrimary, backgroundColor: colors.bgTertiary }]}
-          placeholder="my-channel"
-          placeholderTextColor={colors.textSecondary}
-          value={slug}
-          onChangeText={setSlug}
-          autoCapitalize="none"
-          autoCorrect={false}
-          maxLength={64}
-        />
+        <Text style={[styles.label, { color: colors.textSecondary }]}>{t('channel_type_label')}</Text>
+        <View style={styles.typeRow}>
+          {/* Three mutually-exclusive options is a segmented control, not three
+              buttons — same control the news feed's All/Following uses. */}
+          <SegmentedControl
+            segments={typeOptions.map((opt) => ({ value: String(opt.value), label: opt.label }))}
+            value={String(channelType)}
+            onChange={(v) => { if (!creating) chooseType(Number(v) as 0 | 1 | 2); }}
+          />
+        </View>
+
+        {channelType === 2 && (
+          <Text style={[styles.hint, { color: colors.textSecondary }]}>
+            {t('channel_private_hint')}
+          </Text>
+        )}
 
         <Text style={[styles.label, { color: colors.textSecondary }]}>{t('channel_name_label')}</Text>
         <TextInput
@@ -194,9 +267,40 @@ export default function CreateChannelScreen() {
           placeholder={t('channel_name_placeholder')}
           placeholderTextColor={colors.textSecondary}
           value={displayName}
-          onChangeText={setDisplayName}
+          onChangeText={(v) => { setDisplayName(v); slugField.setName(v); }}
           maxLength={64}
         />
+
+        {channelType !== 2 && (
+          <>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>{t('channel_slug_label')}</Text>
+            <TextInput
+              style={[styles.input, { color: colors.textPrimary, backgroundColor: colors.bgTertiary }]}
+              placeholder="my-channel"
+              placeholderTextColor={colors.textSecondary}
+              accessibilityLabel={t('channel_slug_label')}
+              value={slugView.slug}
+              onChangeText={(v) => slugField.setSlug(v)}
+              onBlur={() => slugField.blur()}
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={64}
+            />
+            <Text style={[styles.hint, { color: colors.textSecondary }]}>{t('channel_slug_hint')}</Text>
+            {note && (
+              <Text style={[styles.slugNote, { color: note.color }]} accessibilityLiveRegion="polite">{note.text}</Text>
+            )}
+            {(slugState.kind === 'taken' || slugState.kind === 'mine') && slugState.alternative && (
+              <Button
+                label={t('channel_slug_use', { slug: slugState.alternative })}
+                onPress={() => slugField.useAlternative()}
+                variant="secondary"
+                size="sm"
+                style={styles.slugUse}
+              />
+            )}
+          </>
+        )}
 
         <Text style={[styles.label, { color: colors.textSecondary }]}>{t('channel_desc_label')}</Text>
         <TextInput
@@ -210,27 +314,11 @@ export default function CreateChannelScreen() {
           textAlignVertical="top"
         />
 
-        <Text style={[styles.label, { color: colors.textSecondary }]}>{t('channel_type_label')}</Text>
-        <View style={styles.typeRow}>
-          {/* Three mutually-exclusive options is a segmented control, not three
-              buttons — same control the news feed's All/Following uses. */}
-          <SegmentedControl
-            segments={typeOptions.map((opt) => ({ value: String(opt.value), label: opt.label }))}
-            value={String(channelType)}
-            onChange={(v) => setChannelType(Number(v) as 0 | 1 | 2)}
-          />
-        </View>
-
-        {channelType === 2 && (
-          <Text style={[styles.hint, { color: colors.textSecondary }]}>
-            {t('channel_private_hint')}
-          </Text>
-        )}
-
         <Button
           label={t('channel_create')}
           onPress={handleCreate}
           loading={creating}
+          disabled={channelType === 2 ? !displayName.trim() : !slugReady}
           fullWidth
           size="lg"
           style={styles.createBtn}
@@ -255,6 +343,8 @@ const styles = StyleSheet.create({
   textArea: { minHeight: 80 },
   typeRow: { marginTop: spacing.xs },
   hint: { fontSize: fontSize.xs, marginTop: spacing.sm, fontStyle: 'italic' },
+  slugNote: { fontSize: fontSize.sm, marginTop: spacing.xs },
+  slugUse: { marginTop: spacing.sm, alignSelf: 'flex-start' },
   createBtn: { marginTop: spacing.xl },
   status: { fontSize: fontSize.sm, marginTop: spacing.md, textAlign: 'center' },
 });

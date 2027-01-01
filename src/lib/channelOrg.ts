@@ -20,6 +20,7 @@
  * shape so callers don't need to await every mutation.
  */
 
+import { isDefaultChannel } from './channelCreate';
 import { scopedGet, scopedSet, registerWalletSwitchReset } from './walletScope';
 
 /** A user-created group. Render order = position in `ChannelOrg.groups`. */
@@ -79,9 +80,6 @@ const COLLAPSE_KEY = 'ogmara.groupCollapsed';
  * desktop/web already use for their drag-and-drop drop-bucket id.
  */
 export const UNGROUPED_GROUP_ID = '__ungrouped__';
-
-/** Default channel always pinned at the top of the list, never grouped. */
-export const DEFAULT_CHANNEL_SLUG = 'ogmara';
 
 // Bounds — keep the synced blob small and reject abusive input. The settings
 // blob is hard-capped at 1 MiB on the node; these limits keep us far below it.
@@ -437,7 +435,7 @@ export function resolveChannelLayout<C extends OrgChannel>(channels: C[], org: C
   const ungroupedAuto: C[] = [];
 
   for (const ch of channels) {
-    if (ch.slug === DEFAULT_CHANNEL_SLUG) { defaultChannel = ch; continue; }
+    if (isDefaultChannel(ch)) { defaultChannel = ch; continue; }
     const p = org.placements[ch.channel_id];
     if (p && p.groupId && groupIndex.has(p.groupId)) {
       groupIndex.get(p.groupId)!.channels.push(ch);

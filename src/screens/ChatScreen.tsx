@@ -31,9 +31,10 @@ import { isSameAccount } from '../lib/accountGuard';
 import {
   ensureChannelOrgLoaded, ensureCollapsedStateLoaded, getChannelOrg, resolveChannelLayout,
   createGroup, renameGroup, deleteGroup, moveGroup, moveChannel, assignChannel, clearPlacement,
-  resetToAlphabetical, isGroupCollapsed, toggleGroupCollapsed, DEFAULT_CHANNEL_SLUG,
+  resetToAlphabetical, isGroupCollapsed, toggleGroupCollapsed,
   UNGROUPED_GROUP_ID, type ChannelOrg,
 } from '../lib/channelOrg';
+import { isDefaultChannel } from '../lib/channelCreate';
 import QuickMenu from '../components/QuickMenu';
 import PromptModal from '../components/PromptModal';
 import ConfirmModal from '../components/ConfirmModal';
@@ -140,7 +141,7 @@ export default function ChatScreen() {
       } else {
         // First-time: only seed the default "ogmara" channel.
         // If default channel not found, don't persist so seeding retries next load.
-        const defaultCh = data.channels.find((ch: Channel) => ch.slug === DEFAULT_CHANNEL_SLUG);
+        const defaultCh = data.channels.find((ch: Channel) => isDefaultChannel(ch));
         if (defaultCh) {
           await addJoinedChannelFor(acct, defaultCh.channel_id);
           if (stillSame()) setJoinedIds(new Set([defaultCh.channel_id]));
@@ -155,10 +156,10 @@ export default function ChatScreen() {
     const all = data?.channels ?? [];
     if (!signer) {
       // Not authenticated: only default channel
-      return all.filter((ch) => ch.slug === DEFAULT_CHANNEL_SLUG);
+      return all.filter((ch) => isDefaultChannel(ch));
     }
     return all.filter((ch) =>
-      ch.slug === DEFAULT_CHANNEL_SLUG || joinedIds.has(ch.channel_id),
+      isDefaultChannel(ch) || joinedIds.has(ch.channel_id),
     );
   }, [data, joinedIds, signer]);
 
@@ -191,7 +192,7 @@ export default function ChatScreen() {
       const stillCurrent = () => !cancelled
         && isSameAccount(start, { wallet: walletAddressRef.current, signer: client.address });
       if (acct && data?.channels && await isUnreadBaselinePending(acct)) {
-        const def = data.channels.find((ch: Channel) => ch.slug === DEFAULT_CHANNEL_SLUG);
+        const def = data.channels.find((ch: Channel) => isDefaultChannel(ch));
         if (def && stillCurrent()) {
           try {
             await client.markChannelRead(def.channel_id);

@@ -36,6 +36,7 @@ import SegmentedControl from '../components/SegmentedControl';
 import ConfirmModal from '../components/ConfirmModal';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { ChatStackParamList } from '../navigation/types';
+import { channelTextProblem } from '../lib/channelCreate';
 import { showAlert } from '../components/AlertHost';
 import Button from '../components/Button';
 
@@ -149,6 +150,8 @@ export default function ChannelAdminScreen({ route, navigation }: Props) {
 
   const handleSaveInfo = useCallback(async () => {
     if (!client || !isMod) return;
+    const problem = channelTextProblem(editName.trim(), editDesc.trim());
+    if (problem) { showAlert(t('error_generic'), t(problem)); return; }
     setSaving(true);
     try {
       await client.updateChannel({
